@@ -89,22 +89,23 @@ test('the iframe shell layer never reaches the shipped chat scope', async () => 
   assert.equal(/\.stage\b|\.demo-note\b|\.lab\b/.test(Style.mainStyleText()), false);
 });
 
-// Search costs panel height, and the panel is short. It hides behind a header
-// button and opens through the same CSS-only control the tabs use, so showing it
-// needs no round trip to the host document.
-test('search is a header toggle, not a permanent bar', async () => {
-  const html = rt.rootInventoryHtml(LOADED, true, 'inventory');
-  assert.match(
-    html,
-    /<input class="itemx2-root-control itemx2-search-toggle" id="itemx2-search-toggle" type="checkbox">/
-  );
-  assert.match(html, /<label class="itemx-ph-btn itemx2-search-open" for="itemx2-search-toggle"/);
-  assert.match(html, /itemx2-search-controls/);
-  // The toggle sits beside the layer so the checked sibling selector can reach in.
-  assert.ok(
-    html.indexOf('itemx2-search-toggle') < html.indexOf('itemx2-root-layer'),
-    'the toggle must precede the layer it reveals'
-  );
+// Search costs panel height, and the panel is short. Clicking 🔍 opens the
+// search prompt directly; the active-query chip bar appears only while a query is active.
+test('search is a header button and shows a chip bar only while a query is active', async () => {
+  const prev = rt.uiState.query;
+  try {
+    rt.uiState.query = '';
+    const empty = rt.rootInventoryHtml(LOADED, true, 'inventory');
+    assert.match(empty, /<button class="itemx-ph-btn itemx2-search-open"/);
+    assert.equal(/itemx2-search-controls/.test(empty), false, 'no empty bar when query is empty');
+    rt.uiState.query = '불꽃';
+    const active = rt.rootInventoryHtml(LOADED, true, 'inventory');
+    assert.match(active, /itemx2-search-open itemx2-search-active/);
+    assert.match(active, /itemx2-search-controls/);
+    assert.match(active, /🔍 불꽃/);
+  } finally {
+    rt.uiState.query = prev;
+  }
 });
 
 test('the power control is not duplicated in settings', async () => {
@@ -129,16 +130,10 @@ test('the settings tab has no search affordance', async () => {
   assert.equal(/itemx2-search-controls/.test(html), false);
 });
 
-test('the search bar is hidden until the toggle is checked', async () => {
-  // The sheet is authored unprefixed; prefixRisuClasses rewrites it for the main
-  // document at install time, so assert both the rule and that rewriting.
+test('the active search chip bar styles exist in both main and fallback sheets', async () => {
   const main = Style.mainStyleText();
-  assert.match(main, /\.x-risu-itemx2-search-controls\{display:none/);
-  assert.match(
-    main,
-    /\.x-risu-itemx2-search-toggle:checked~\.x-risu-itemx2-root-layer \.x-risu-itemx2-search-controls\{display:flex\}/
-  );
-  assert.match(rt.style, /\.itemx2-search-toggle:checked~\.itemx2-root-layer \.itemx2-search-controls\{display:flex\}/);
+  assert.match(main, /\.x-risu-itemx2-search-controls\{display:flex/);
+  assert.match(rt.style, /\.itemx2-search-controls\{display:flex/);
 });
 
 // The header actions row was sized for exactly two buttons. Adding a third
@@ -161,7 +156,8 @@ test('every header control gets the same box', async () => {
   const rule = css.slice(start, css.indexOf('}', start));
   assert.match(css.slice(start, start + 120), /\.itemx2-panel-actions > label/);
   assert.match(rule, /box-sizing:\s*border-box/);
-  assert.match(rule, /flex:\s*0 0 36px/);
+  assert.match(rule, /flex:\s*0 0 40px/);
+  assert.match(rule, /height:\s*44px/);
 });
 
 test('the header renders exactly the three controls, all with one class', async () => {

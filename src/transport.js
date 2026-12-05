@@ -88,7 +88,17 @@ export function authorNoteBlock(settings) {
 }
 
 export function protocolForSettings(settings, character, moduleAssets = [], options = {}) {
+  return protocolParts(settings, character, moduleAssets, { ...options, split: false }).rules;
+}
+
+// The protocol in two parts. `rules` depends only on the bot's settings, so it
+// is byte-identical from turn to turn; `portraits` (the scene's portrait list)
+// changes with the narrative. With `split: false` the portrait list stays
+// inside the rules, as one block.
+export function protocolParts(settings, character, moduleAssets = [], options = {}) {
+  const split = options.split !== false;
   const parts = [];
+  let portraits = '';
   if (settings.itemsEnabled) parts.push(itemxProtocolText(settings.rarityMode));
   const domains = enabledCodexDomains(settings);
   if (domains.length) {
@@ -100,11 +110,12 @@ export function protocolForSettings(settings, character, moduleAssets = [], opti
       entities: options.entities || [],
       max: Codex.PORTRAIT_PROTOCOL_MAX
     });
-    parts.push(Codex.protocol(names, { enabledDomains: domains, rarityMode: settings.rarityMode }));
+    parts.push(Codex.protocol(names, { enabledDomains: domains, rarityMode: settings.rarityMode, portraits: !split }));
+    if (split && domains.includes('monster')) portraits = Codex.portraitAssetLine(names);
   }
   const note = parts.length ? authorNoteBlock(settings) : '';
   if (note) parts.push(note);
-  return parts.join('\n\n');
+  return { rules: parts.join('\n\n'), portraits };
 }
 
 // A status/state block or a bracket-only line is not narrative: a name in it

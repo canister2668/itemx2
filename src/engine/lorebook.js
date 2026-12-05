@@ -1,6 +1,7 @@
 const VERSION = 1;
 const PUBLIC_MARKER_RE = /(?:^|\n)\s*\[ITEMX-PUBLIC\]\s*(?:\n|$)/i;
 const MAX_ROWS = 160;
+const NAME_LIKE_RE = /^[\p{L}\p{N}][\p{L}\p{N} .'·・-]{0,39}$/u;
 
 const clone = (value) => JSON.parse(JSON.stringify(value));
 const text = (value, max = 400) =>
@@ -106,6 +107,10 @@ function candidate(entry, index) {
     comment,
     labels,
     norms: [...new Set(labels.map(normalize).filter(Boolean))],
+    // A private entry lends its title as an alias only when the title reads
+    // as a plain name; authors' working titles are often spoilers
+    // ("[3막 흑막] 집사 = 마왕"). A public entry's title is always public.
+    public: PUBLIC_MARKER_RE.test(entryContent(entry)) || NAME_LIKE_RE.test(comment),
     fields: publicFields(entry)
   };
 }
@@ -131,7 +136,9 @@ function identity(monster) {
 function match(monster, lookup) {
   const found = new Map();
   for (const name of identity(monster)) {
-    for (const row of lookup.get(normalize(name)) || []) found.set(row.id, row);
+    // Keyed by the row itself: two entries with the same title share an id
+    // but are still two candidates.
+    for (const row of lookup.get(normalize(name)) || []) found.set(row, row);
   }
   if (found.size !== 1) return { status: found.size ? 'ambiguous' : 'not_found', row: null };
   return { status: 'matched', row: found.values().next().value };
@@ -139,7 +146,7 @@ function match(monster, lookup) {
 
 function safeFields(monster, row) {
   const existing = new Set(identity(monster).map(normalize));
-  const aliases = [row.comment, ...(row.fields.aliases || [])]
+  const aliases = [row.public ? row.comment : '', ...(row.fields.aliases || [])]
     .filter((one) => normalize(one) && !existing.has(normalize(one)))
     .slice(0, 8);
   const fields = {};

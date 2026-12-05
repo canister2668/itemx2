@@ -105,7 +105,12 @@ test('closing without deferred work schedules nothing', async (t) => {
 
 test('classes ITEMX sets on the host body never contain "itemx" (themes skip [class*="itemx"] subtrees)', () => {
   const css = Style.mainStyleText();
-  for (const name of [Style.BODY_CLASS.scrolling, Style.BODY_CLASS.streaming, Style.BODY_CLASS.effectsOff, Style.BODY_CLASS.skin('frost')]) {
+  for (const name of [
+    Style.BODY_CLASS.scrolling,
+    Style.BODY_CLASS.streaming,
+    Style.BODY_CLASS.effectsOff,
+    Style.BODY_CLASS.skin('frost')
+  ]) {
     assert.ok(!name.includes('itemx'), name);
   }
   assert.ok(!/body\.x-risu-itemx/.test(css), 'no body.x-risu-itemx… selector left');

@@ -158,21 +158,22 @@ export const auxWorkingLabel = () => (auxLast().state === 'idle' ? t('aux.041') 
 
 export async function syncAuxIndicator() {
   try {
+    const running = auxRunning();
+    const settingLabel = await findRootControl('.x-risu-itemx2-aux-setting-status');
+    if (settingLabel) await settingLabel.setTextContent(auxStatusText());
+    const runButton = await findRootControl('.x-risu-itemx2-setting-aux-run');
+    if (runButton) {
+      await runButton.setTextContent(running ? t('ui-settings.aux-cancel') : t('ui-settings.075'));
+      await runButton.removeClass('x-risu-itemx2-root-setting-button-busy');
+      if (running) await runButton.addClass('x-risu-itemx2-setting-danger');
+      else await runButton.removeClass('x-risu-itemx2-setting-danger');
+    }
     if (!mainDoc()) return;
     const indicator = await mainDoc().querySelector('.x-risu-itemx2-aux-status');
     if (!indicator) return;
     const label = await indicator.querySelector('.x-risu-itemx2-aux-status-label');
-    if (label) await label.setTextContent(auxRunning() ? auxWorkingLabel() : auxLast().label);
-    const settingLabel = await mainDoc().querySelector('.x-risu-itemx2-aux-setting-status');
-    if (settingLabel) await settingLabel.setTextContent(auxStatusText());
-    const runButton = await mainDoc().querySelector('.x-risu-itemx2-setting-aux-run');
-    if (runButton) {
-      await runButton.setTextContent(auxRunning() ? t('ui-settings.aux-cancel') : t('ui-settings.075'));
-      if (auxRunning()) await runButton.addClass('x-risu-itemx2-root-setting-button-busy');
-      else await runButton.removeClass('x-risu-itemx2-root-setting-button-busy');
-    }
+    if (label) await label.setTextContent(running ? auxWorkingLabel() : auxLast().label);
     const recent = auxLast().at && Date.now() - auxLast().at < 2600;
-    const running = auxRunning();
     if (running || recent) await indicator.addClass('x-risu-itemx2-aux-status-on');
     else await indicator.removeClass('x-risu-itemx2-aux-status-on');
     // The cancel button shows only while a request the user can cancel runs.

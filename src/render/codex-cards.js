@@ -142,6 +142,12 @@ export const skillTypeLabel = (value) => labelOf(SKILL_TYPES, value, SKILL_TYPES
 export const skillStatusLabel = (value) => labelOf(SKILL_STATUS, value, SKILL_STATUS.learned());
 export const relationLabel = (value) => labelOf(RELATIONS, value, RELATIONS.unknown());
 export const encounterStatusLabel = (value) => labelOf(ENCOUNTER_STATUS, value, ENCOUNTER_STATUS.unknown());
+export function threatDisplay(threat) {
+  const text = String(threat || '').trim();
+  if (!text) return t('codex.threat', t('presentation.009'));
+  if (/위협|위험|threat|danger/i.test(text)) return text;
+  return t('codex.threat', text);
+}
 
 const ENDED = new Set(['ended', 'escaped', 'defeated', 'dead']);
 export const encounterEnded = (monster) => ENDED.has(themeText(monster?.status));
@@ -207,13 +213,31 @@ function effectList(values, heading) {
 const tag = (color, text) => `<span class="ixp-tag" style="--c:${color}">${Core.esc(text)}</span>`;
 const tags = (list) => (list.length ? `<div class="ixp-tags">${list.join('')}</div>` : '');
 
-function frame({ classes, vars, open, icon, rank, name, sub, under = '', chip, layers, body }) {
-  return `<details class="${classes.filter(Boolean).join(' ')}" style="${vars}"${open ? ' open' : ''}><summary class="ixp-hero">${layers.fresh}${layers.hero}<div class="ixp-icon${icon.portrait ? ' ixp-portrait' : ''}">${icon.html}${icon.badge || ''}</div><div class="ixp-title"><span class="ixp-rank">${Core.esc(rank)}</span><span class="ixp-name">${Core.esc(name)}</span><span class="ixp-sub">${sub
+function frame({
+  classes,
+  vars,
+  open,
+  staticCard = false,
+  icon,
+  rank,
+  foldMeta = '',
+  name,
+  sub,
+  under = '',
+  chip,
+  layers,
+  body
+}) {
+  const tagName = staticCard ? 'article' : 'details';
+  const heroTag = staticCard ? 'div' : 'summary';
+  const expand = staticCard ? '' : `<span class="ixp-more">${t('render.expand')}</span>`;
+  const end = chip || expand ? `<span class="ixp-hero-end">${chip}${expand}</span>` : '';
+  return `<${tagName} class="${classes.filter(Boolean).join(' ')}" style="${vars}"${!staticCard && open ? ' open' : ''}><${heroTag} class="ixp-hero">${layers.fresh}${layers.hero}<div class="ixp-icon${icon.portrait ? ' ixp-portrait' : ''}">${icon.html}${icon.badge || ''}</div><div class="ixp-title"><span class="ixp-rank">${Core.esc(rank)}</span>${foldMeta}<span class="ixp-name">${Core.esc(name)}</span><span class="ixp-sub">${sub
     .filter(Boolean)
     .map((one) => `<span>${Core.esc(one)}</span>`)
     .join(
       ''
-    )}</span>${under}</div>${chip}</summary>${layers.back}<div class="ixp-body">${body}</div>${layers.front}</details>`;
+    )}</span>${under}</div>${end}</${heroTag}>${layers.back}<div class="ixp-body">${body}</div>${layers.front}</${tagName}>`;
 }
 
 // options: motion, open, state (event chip), previous, inline, full (drawer
@@ -251,7 +275,7 @@ export function renderSkillCard(skill, options = {}) {
     effectList(skill.effects, t('codex.effects')),
     skill.description ? `<p class="ixp-lore">${Core.esc(skill.description)}</p>` : '',
     options.full && skill.growth ? `<p class="ixp-note"><b>${t('codex.growth')}</b>${Core.esc(skill.growth)}</p>` : '',
-    options.full ? `<p class="ixp-id">ID · ${Core.esc(skill.id)}</p>` : ''
+    options.full && options.debug ? `<p class="ixp-id">ID · ${Core.esc(skill.id)}</p>` : ''
   ].join('');
   return frame({
     classes: [
@@ -262,11 +286,13 @@ export function renderSkillCard(skill, options = {}) {
       'ixp-skill',
       dim ? 'ixp-ended' : '',
       options.fresh ? 'ixp-fresh' : '',
+      options.static ? 'ixp-static' : '',
       motionClass(motion),
       options.inline ? 'itemx-inline-card' : ''
     ],
     vars: `--p:${dim ? ENDED_TONE : tone};--s:${dim ? ENDED_TONE : tone}`,
     open: options.open !== false,
+    staticCard: options.static === true,
     icon: {
       html: `<span>${Core.esc(skillEmoji(skill))}</span>`,
       badge:
@@ -275,6 +301,7 @@ export function renderSkillCard(skill, options = {}) {
           : `<b class="ixp-x ixp-lv${priorLevel != null && priorLevel !== level ? ' ixp-up' : ''}" title="${t('codex.level')}">${priorLevel != null && priorLevel !== level ? `Lv.${Renderer.countShort(priorLevel)}→${Renderer.countShort(level)}` : `Lv.${Renderer.countShort(level)}`}</b>`
     },
     rank: skill.rank || Renderer.rarityLabels[tier],
+    foldMeta: level == null ? '' : `<span class="ixp-qty">Lv.${Renderer.countShort(level)}</span>`,
     name: skill.name || skill.id,
     sub: [skill.school, `${skillTypeLabel(skill.type)} · ${skillStatusLabel(skill.status)}`],
     under:
@@ -350,7 +377,7 @@ export function renderEncounterCard(monster, options = {}) {
     detail ? effectList(list(monster.moves).slice(0, options.full ? 12 : 3), t('codex.moves')) : '',
     detail && monster.description ? `<p class="ixp-lore">${Core.esc(monster.description)}</p>` : '',
     options.full && monster._lore ? `<p class="ixp-id">${t('ui-panel.098.1')}</p>` : '',
-    options.full ? `<p class="ixp-id">ID · ${Core.esc(monster.id)}</p>` : ''
+    options.full && options.debug ? `<p class="ixp-id">ID · ${Core.esc(monster.id)}</p>` : ''
   ].join('');
   const chip = options.state
     ? `<span class="ixp-ev${ended ? ' ixp-ev-seal' : live ? ' ixp-ev-live' : ''}">${Core.esc(options.state)}</span>`
@@ -364,15 +391,17 @@ export function renderEncounterCard(monster, options = {}) {
       'ixp-encounter',
       ended ? 'ixp-ended' : '',
       past ? 'ixp-past' : '',
+      options.static ? 'ixp-static' : '',
       motionClass(motion),
       options.inline ? 'itemx-inline-card' : ''
     ],
     vars: `--p:${tone};--s:${tone}`,
     open: options.open !== false,
+    staticCard: options.static === true,
     icon: options.portrait
       ? { portrait: true, html: `<img src="${Core.esc(options.portrait)}" alt="">` }
       : { html: `<span>${Core.esc(encounterEmoji(monster))}</span>` },
-    rank: t('codex.threat', monster.threat || t('presentation.009')),
+    rank: threatDisplay(monster.threat),
     name: monster.name || monster.id,
     under: encounterTrack(monster, past),
     sub: [

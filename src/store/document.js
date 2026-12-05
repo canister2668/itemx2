@@ -79,8 +79,9 @@ export function readDocument(chat) {
 
 // The chat with `doc` stored. Messages are shared with `chat`: only
 // scriptstate is replaced.
-export function withDocument(chat, doc) {
-  return { ...chat, scriptstate: { ...(chat?.scriptstate || {}), [DOCUMENT_KEY]: JSON.stringify(doc) } };
+// `text` is `doc` already serialized, when the caller has it.
+export function withDocument(chat, doc, text = JSON.stringify(doc)) {
+  return { ...chat, scriptstate: { ...(chat?.scriptstate || {}), [DOCUMENT_KEY]: text } };
 }
 
 // Bytes this chat spends on the ITEMX document.

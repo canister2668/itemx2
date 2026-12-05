@@ -307,9 +307,38 @@ const reviewLabels = {
 };
 const known = (value) =>
   value != null && String(value).trim() !== '' && !/^(?:미상|미분류|unknown|none)$/i.test(String(value));
-// A count reads with thousands separators: 5,000,000, not 5000000.
-const changeValue = (key, value) =>
-  key === 'count' && /^\d+$/.test(String(value)) ? Number(value).toLocaleString('en-US') : String(value);
+const skillStatusLabels = {
+  learned: t('codex.status-learned'),
+  equipped: t('codex.status-equipped'),
+  sealed: t('codex.status-sealed'),
+  lost: t('codex.status-lost')
+};
+const relationLabels = {
+  hostile: t('codex.rel-hostile'),
+  sparring: t('codex.rel-sparring'),
+  neutral: t('codex.rel-neutral'),
+  allied: t('codex.rel-allied'),
+  unknown: t('codex.rel-unknown')
+};
+const encounterStatusLabels = {
+  active: t('presentation.018'),
+  ended: t('presentation.023'),
+  escaped: t('presentation.022'),
+  defeated: t('presentation.021'),
+  dead: t('presentation.020'),
+  unknown: t('presentation.009')
+};
+// A count reads with thousands separators; domain enums read in the user's locale.
+function changeValue(key, value, domain = 'item') {
+  const raw = String(value);
+  if (key === 'count' && /^\d+$/.test(raw)) return Number(raw).toLocaleString('en-US');
+  const lowered = raw.trim().toLowerCase();
+  if (domain === 'skill' && key === 'status') return own(skillStatusLabels, lowered) || raw;
+  if (domain === 'monster' && key === 'status') return own(encounterStatusLabels, lowered) || raw;
+  if (domain === 'monster' && key === 'relation') return own(relationLabels, lowered) || raw;
+  if (domain === 'item' && key === 'displayRarity') return own(rarityLabels, lowered) || raw;
+  return raw;
+}
 function changes(previous, current, domain = 'item') {
   if (!previous || !current) return [];
   const keys =
@@ -341,8 +370,8 @@ function changes(previous, current, domain = 'item') {
     .map(([key, label]) => ({
       key,
       label,
-      before: changeValue(key, previous[key]),
-      after: changeValue(key, current[key])
+      before: changeValue(key, previous[key], domain),
+      after: changeValue(key, current[key], domain)
     }));
   const effects = (entity) =>
     (Array.isArray(entity.effects) ? entity.effects : [])
@@ -677,6 +706,7 @@ function renderCard(item, options = {}) {
       : { hero: '', back: classicLayer(item, theme, rarity, motion), front: '', fresh: '' };
   // The celebration belongs to a first registration, not to every later event.
   const fresh = options.fresh ? layers.fresh : '';
+  const isStatic = options.static === true;
   const classes = [
     'ixp',
     `ixp-${pack}`,
@@ -684,6 +714,7 @@ function renderCard(item, options = {}) {
     `ixp-t-${theme}`,
     condition ? `ixp-c-${condition}` : '',
     options.fresh ? 'ixp-fresh' : '',
+    isStatic ? 'ixp-static' : '',
     motion === 'off' ? 'motion-off' : motion === 'lite' ? 'motion-lite' : '',
     options.inline ? 'itemx-inline-card' : ''
   ]
@@ -706,16 +737,21 @@ function renderCard(item, options = {}) {
     options.chip && options.chip.label
       ? `<span class="ixp-ev ixp-ev-in${['gain', 'change', 'loss', 'seen'].includes(options.chip.tone) ? ` ixp-ev-${options.chip.tone}` : ''}">${esc(options.chip.label)}</span>`
       : '';
-  // A folded card hides the icon badge, so a balance is repeated beside the grade.
+  // A folded card hides the icon badge, so balance or non-currency stack count repeats beside the grade.
   const balance = currency ? `<span class="ixp-bal">${countShort(amount, 1e9)}</span>` : '';
+  const foldedQty = !currency && amount > 1 ? `<span class="ixp-qty">×${countShort(amount, 1e4)}</span>` : '';
   // The acquisition burst lives in the summary so a folded card still plays it.
-  const hero = `<summary class="ixp-hero">${fresh}${layers.hero}<div class="ixp-icon"><span>${esc(Core.resolveItemEmoji(item))}</span>${count}</div><div class="ixp-title"><span class="ixp-rank">${esc(item.displayRarity || rarityLabels[rarity])}</span>${chip}${balance}<span class="ixp-name">${esc(item.name || '???')}</span><span class="ixp-sub"><span>${esc(item.itemType || t('render.item-type-other'))}</span><span>${esc(item.possession === 'removed' ? removedLine(item, options.removedAs) : `${possession} · ${location}`)}</span>${state}</span>${prismGauge(item)}</div><span class="ixp-more">${t('render.expand')}</span></summary>`;
+  const heroTag = isStatic ? 'div' : 'summary';
+  const more = isStatic ? '' : `<span class="ixp-more">${t('render.expand')}</span>`;
+  const hero = `<${heroTag} class="ixp-hero">${fresh}${layers.hero}<div class="ixp-icon"><span>${esc(Core.resolveItemEmoji(item))}</span>${count}</div><div class="ixp-title"><span class="ixp-rank">${esc(item.displayRarity || rarityLabels[rarity])}</span>${chip}${balance}${foldedQty}<span class="ixp-name">${esc(item.name || '???')}</span><span class="ixp-sub"><span>${esc(item.itemType || t('render.item-type-other'))}</span><span>${esc(item.possession === 'removed' ? removedLine(item, options.removedAs) : `${possession} · ${location}`)}</span>${state}</span>${prismGauge(item)}</div>${more}</${heroTag}>`;
   // A shortened balance keeps its exact figure in the body.
   const exact =
     currency && shown !== countFull(amount)
       ? statRows([statRow('🪙', t('render.060'), countFull(amount), { wide: true })])
       : '';
   const body = `<div class="ixp-body">${prismTags(item)}${exact}${prismStats(item)}${prismList(item)}${options.previous ? changesHtml(options.previous, item) : ''}${item.trivia ? `<p class="ixp-lore">${esc(item.trivia)}</p>` : ''}</div>`;
+  if (isStatic)
+    return `<article class="${classes}" style="${vars}" data-itemx-id="${esc(item.id)}">${hero}${layers.back}${body}${layers.front}</article>`;
   return `<details class="${classes}" style="${vars}" data-itemx-id="${esc(item.id)}"${options.fold ? '' : ' open'}>${hero}${layers.back}${body}${layers.front}</details>`;
 }
 
@@ -762,6 +798,9 @@ export {
   countShort,
   crafts,
   rarityLabels,
+  possessionLabels,
+  locationLabels,
+  conditionLabels,
   reactions,
   particleBudget,
   renderCard,

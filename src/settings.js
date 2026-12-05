@@ -20,6 +20,7 @@ export const PROTOCOL_POSITIONS = ['tail', 'head'];
 export const AUTHOR_NOTE_MAX = 1500;
 const TEXT = Object.freeze({ text: AUTHOR_NOTE_MAX });
 export const DOMAIN_KEYS = { items: 'itemsEnabled', skills: 'skillsEnabled', encounters: 'encountersEnabled' };
+export const DISPLAY_KEYS = ['skin', 'fontScale', 'effectsLevel', 'cardFx', 'cardOpenLatest', 'currencyDisplay'];
 
 export const schema = Object.freeze({
   enabled: true,
@@ -45,21 +46,54 @@ export const schema = Object.freeze({
 
 const textValue = (value, max) => (typeof value === 'string' ? value.replace(/\r\n?/g, '\n').trim().slice(0, max) : '');
 
+const normalizeField = (key, value) => {
+  const rule = schema[key];
+  return rule?.text
+    ? textValue(value, rule.text)
+    : Array.isArray(rule)
+      ? rule.includes(value)
+        ? value
+        : rule[0]
+      : typeof value === 'boolean'
+        ? value
+        : rule;
+};
+
 export function normalize(value = {}) {
-  return Object.fromEntries(
-    Object.entries(schema).map(([key, rule]) => [
-      key,
-      rule?.text
-        ? textValue(value[key], rule.text)
-        : Array.isArray(rule)
-          ? rule.includes(value[key])
-            ? value[key]
-            : rule[0]
-          : typeof value[key] === 'boolean'
-            ? value[key]
-            : rule
-    ])
-  );
+  return Object.fromEntries(Object.keys(schema).map((key) => [key, normalizeField(key, value[key])]));
+}
+
+const DEFAULTS = Object.freeze(normalize({}));
+
+function normalizeDisplay(value = {}) {
+  return Object.fromEntries(DISPLAY_KEYS.map((key) => [key, normalizeField(key, value[key])]));
+}
+
+function hasLegacyDisplayOverride(raw) {
+  if (!raw || typeof raw !== 'object') return false;
+  return DISPLAY_KEYS.some((key) => key in raw && normalizeField(key, raw[key]) !== DEFAULTS[key]);
+}
+
+function isDisplayOverridden(raw) {
+  if (typeof raw?.displayOverride === 'boolean') return raw.displayOverride;
+  return hasLegacyDisplayOverride(raw);
+}
+
+function resolveCharacterSettings(doc, id) {
+  const raw = doc.characters[id];
+  const base = normalize(raw);
+  const globalDisplay = normalizeDisplay(doc.global);
+  if (raw?.displayOverride === true) return base;
+  if (raw?.displayOverride === false) {
+    for (const key of DISPLAY_KEYS) base[key] = globalDisplay[key];
+    return base;
+  }
+  // Legacy records keep any non-default display values the reader saved per bot,
+  // while untouched default fields inherit the global display preferences.
+  for (const key of DISPLAY_KEYS) {
+    if (!(raw && key in raw && normalizeField(key, raw[key]) !== DEFAULTS[key])) base[key] = globalDisplay[key];
+  }
+  return base;
 }
 
 async function readDocument() {
@@ -70,27 +104,49 @@ async function readDocument() {
   return value;
 }
 
-async function writeDocument(id, patch) {
+async function writeDocument(id, patch, { displayOverride = null } = {}) {
   const doc = await readDocument();
-  if (id == null) Object.assign(doc.global, patch);
-  else doc.characters[id] = normalize({ ...doc.characters[id], ...patch });
+  if (id == null) {
+    Object.assign(doc.global, patch);
+  } else {
+    const prev = doc.characters[id];
+    const next = normalize({ ...prev, ...patch });
+    if (typeof displayOverride === 'boolean') next.displayOverride = displayOverride;
+    else if (typeof prev?.displayOverride === 'boolean') next.displayOverride = prev.displayOverride;
+    else if (DISPLAY_KEYS.some((key) => key in patch)) next.displayOverride = true;
+    doc.characters[id] = next;
+  }
   await host().pluginStorage.setItem(KEY, JSON.stringify(doc));
   return doc;
 }
 
 const cache = new Map();
+const overrideCache = new Map();
+let activeSettingsId = null;
 let badgePosition = 'rm';
 
 export const settingsId = (character) => character?.chaId || 'unknown';
 export const cachedSettings = (character) => cache.get(settingsId(character));
+export const hasDisplayOverride = (character) => Boolean(overrideCache.get(settingsId(character)));
 
 // Settings for one character; read once, then served from memory.
+// Switching to another cached bot still refreshes debug state and visual sync.
 export async function settingsFor(character, { refresh = false } = {}) {
   const id = settingsId(character);
-  if (!refresh && cache.has(id)) return { ...cache.get(id) };
+  if (!refresh && cache.has(id)) {
+    const cached = cache.get(id);
+    if (activeSettingsId !== id) {
+      activeSettingsId = id;
+      setDebugEnabled(cached.debugEnabled);
+      await emit('settings', { character, settings: { ...cached }, patch: null });
+    }
+    return { ...cached };
+  }
   const document = await readDocument();
-  const settings = normalize(document.characters[id]);
+  const settings = resolveCharacterSettings(document, id);
   cache.set(id, settings);
+  overrideCache.set(id, isDisplayOverridden(document.characters[id]));
+  activeSettingsId = id;
   setDebugEnabled(settings.debugEnabled);
   await emit('settings', { character, settings: { ...settings }, patch: null });
   return { ...settings };
@@ -105,9 +161,60 @@ export async function isEnabled(character) {
 export async function changeSettings(character, patch) {
   const id = settingsId(character);
   const doc = await writeDocument(id, patch);
-  const settings = doc.characters[id];
+  const settings = resolveCharacterSettings(doc, id);
   cache.set(id, settings);
+  overrideCache.set(id, isDisplayOverridden(doc.characters[id]));
+  activeSettingsId = id;
   if ('debugEnabled' in patch) setDebugEnabled(settings.debugEnabled);
+  await emit('settings', { character, settings: { ...settings }, patch });
+  return { ...settings };
+}
+
+// Display preferences write to global defaults unless this bot opted into a per-bot override.
+export async function changeDisplaySettings(character, patch) {
+  const id = settingsId(character);
+  const displayPatch = Object.fromEntries(
+    Object.entries(patch || {})
+      .filter(([key]) => DISPLAY_KEYS.includes(key))
+      .map(([key, value]) => [key, normalizeField(key, value)])
+  );
+  const currentDoc = await readDocument();
+  if (isDisplayOverridden(currentDoc.characters[id])) {
+    const doc = await writeDocument(id, displayPatch, { displayOverride: true });
+    const settings = resolveCharacterSettings(doc, id);
+    cache.set(id, settings);
+    overrideCache.set(id, true);
+    activeSettingsId = id;
+    await emit('settings', { character, settings: { ...settings }, patch: displayPatch });
+    return { ...settings };
+  }
+  const doc = await writeDocument(null, displayPatch);
+  // Global defaults changed, so every other cached bot must re-resolve on next read.
+  cache.clear();
+  const settings = resolveCharacterSettings(doc, id);
+  cache.set(id, settings);
+  overrideCache.set(id, false);
+  activeSettingsId = id;
+  await emit('settings', { character, settings: { ...settings }, patch: displayPatch });
+  return { ...settings };
+}
+
+// Toggle per-bot display override on or off. Turning it off returns the bot to global defaults.
+export async function setDisplayOverride(character, enabled) {
+  const id = settingsId(character);
+  const on = Boolean(enabled);
+  const before = cachedSettings(character) || (await settingsFor(character));
+  const currentDoc = await readDocument();
+  const displayValues = on
+    ? Object.fromEntries(DISPLAY_KEYS.map((key) => [key, before[key]]))
+    : normalizeDisplay(currentDoc.global);
+  const doc = await writeDocument(id, displayValues, { displayOverride: on });
+  const settings = resolveCharacterSettings(doc, id);
+  cache.set(id, settings);
+  overrideCache.set(id, on);
+  activeSettingsId = id;
+  const patch = { displayOverride: on };
+  for (const key of DISPLAY_KEYS) if (settings[key] !== before[key]) patch[key] = settings[key];
   await emit('settings', { character, settings: { ...settings }, patch });
   return { ...settings };
 }

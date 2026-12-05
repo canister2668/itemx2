@@ -50,14 +50,20 @@ export async function lorebookEntries(contextKey, { refresh = false } = {}) {
 
 // Folds lorebook enrichment into `doc` (being written with `chat`), so the
 // enrichment shares the commit's single write. Never blocks the commit.
+// The last scan that changed nothing: the same lorebook rows (same fetched
+// array), encounters and ledger give the same answer, so a commit skips it.
+let quietScan = { rows: null, key: '' };
 export async function enrichLore(ctx, doc, chat) {
   try {
     const settings = await settingsFor(ctx.character);
     if (!settings.encountersEnabled || !settings.lorebookEncounterEnabled) return;
     const entries = await lorebookEntries(ctx.key);
     const base = fold(chat, doc).codex;
+    const key = `${ctx.key}:${encounterRegistryFingerprint(base)}:${Core.fnv1a(JSON.stringify(doc.lore?.rows || {}))}`;
+    if (quietScan.rows === entries && quietScan.key === key) return;
     const scanned = Lorebook.scan(base, entries, doc.lore);
     if (scanned.result.enriched || scanned.result.removed) doc.lore = scanned.ledger;
+    else quietScan = { rows: entries, key };
   } catch (error) {
     debugRecord('pending lore enrichment', error?.message || String(error));
   }

@@ -1,8 +1,8 @@
-/* Reader's editor for items and skills: a full-screen form over the plugin container, like
- * the backup panel. A save is one manual ledger row marked `reader`. Every field has a lock
- * toggle; the locked fields become the entity's `locked`, so later model exams and patches
- * leave them alone. Editing a field turns its lock on; the reader can turn it off again
- * before saving. */
+/* Reader's editor for items, skills and encounters: a full-screen form over the plugin
+ * container, like the backup panel. A save is one manual ledger row marked `reader`. Every
+ * field has a lock toggle; the locked fields become the entity's `locked`, so later model
+ * exams and patches leave them alone. Editing a field turns its lock on; the reader can turn
+ * it off again before saving. */
 import * as Codex from '../engine/codex.js';
 import * as Core from '../engine/core.js';
 import * as Renderer from '../render/renderer.js';
@@ -10,14 +10,33 @@ import { commitManualEvents, cachedOrRebuildCurrent } from '../ledger.js';
 import { host } from '../host.js';
 import { t } from '../i18n.js';
 import { entry } from '../kernel.js';
-import { openRootInventory, showRootFeedback } from './panel.js';
+import { reopenDrawerAfterModal, showRootFeedback } from './panel.js';
+import { effectsSkin } from './presentation.js';
+import { modalThemeCss } from './style.js';
 import { uiState } from './view-state.js';
+
+export const MONSTER_LOCKABLE = [
+  'name',
+  'glyph',
+  'kind',
+  'threat',
+  'relation',
+  'status',
+  'portrait',
+  'aliases',
+  'weaknesses',
+  'resistances',
+  'moves',
+  'description',
+  'outcome'
+];
 
 // kind: text | number | select | pairs (`name :: desc` lines) | lines | area.
 const SPECS = {
   item: {
     tab: 'inventory',
     title: t('ui-editor.title'),
+    lockNote: t('ui-editor.lock-note'),
     lockable: Core.LOCKABLE,
     fields: [
       { key: 'name', label: t('ui-editor.name'), kind: 'text', max: 160 },
@@ -59,6 +78,7 @@ const SPECS = {
   skill: {
     tab: 'skills',
     title: t('ui-editor.skill-title'),
+    lockNote: t('ui-editor.skill-lock-note'),
     lockable: Codex.SKILL_LOCKABLE,
     fields: [
       { key: 'name', label: t('ui-editor.name'), kind: 'text', max: 160 },
@@ -85,9 +105,53 @@ const SPECS = {
       { key: 'description', label: t('ui-editor.trivia'), kind: 'area', max: 1200 },
       { key: 'growth', label: t('ui-editor.skill-growth'), kind: 'area', max: 800 }
     ]
+  },
+  monster: {
+    tab: 'bestiary',
+    title: t('ui-editor.monster-title'),
+    lockNote: t('ui-editor.monster-lock-note'),
+    lockable: [],
+    fields: [
+      { key: 'name', label: t('ui-editor.name'), kind: 'text', max: 160 },
+      { key: 'glyph', label: t('ui-editor.emoji'), kind: 'text', max: 24 },
+      { key: 'kind', label: t('ui-editor.monster-kind'), kind: 'text', max: 100 },
+      { key: 'threat', label: t('presentation.010'), kind: 'text', max: 80 },
+      {
+        key: 'relation',
+        label: t('presentation.008'),
+        kind: 'select',
+        options: () => ({
+          hostile: t('codex.rel-hostile'),
+          sparring: t('codex.rel-sparring'),
+          neutral: t('codex.rel-neutral'),
+          allied: t('codex.rel-allied'),
+          unknown: t('codex.rel-unknown')
+        })
+      },
+      {
+        key: 'status',
+        label: t('presentation.007'),
+        kind: 'select',
+        options: () => ({
+          active: t('presentation.018'),
+          ended: t('presentation.023'),
+          escaped: t('presentation.022'),
+          defeated: t('presentation.021'),
+          dead: t('presentation.020'),
+          unknown: t('presentation.009')
+        })
+      },
+      { key: 'portrait', label: t('ui-editor.monster-portrait'), kind: 'text', max: 160 },
+      { key: 'aliases', label: t('ui-editor.monster-aliases'), kind: 'lines' },
+      { key: 'weaknesses', label: t('codex.weak'), kind: 'lines' },
+      { key: 'resistances', label: t('codex.resist'), kind: 'lines' },
+      { key: 'moves', label: t('codex.moves'), kind: 'lines' },
+      { key: 'description', label: t('ui-editor.trivia'), kind: 'area', max: 1200 },
+      { key: 'outcome', label: t('presentation.006'), kind: 'area', max: 600 }
+    ]
   }
 };
-const specOf = (domain) => SPECS[domain === 'skill' ? 'skill' : 'item'];
+const specOf = (domain) => SPECS[domain === 'skill' ? 'skill' : domain === 'monster' ? 'monster' : 'item'];
 const WIDE = new Set(['pairs', 'lines', 'area']);
 
 function rarityTable() {
@@ -118,7 +182,7 @@ export function parseList(text) {
     .filter((one) => one.name)
     .slice(0, 12);
 }
-// Skill effects are plain lines.
+// Plain lines (skill effects, encounter aliases/weaknesses/resistances/moves).
 export function parseLines(text) {
   return [
     ...new Set(
@@ -145,7 +209,7 @@ export function editedFields(entity, form, domain = 'item') {
   const spec = specOf(domain);
   const next = { ...form };
   if (
-    domain !== 'skill' &&
+    domain === 'item' &&
     next.rarity !== entity.rarity &&
     next.displayRarity === entity.displayRarity &&
     (!entity.displayRarity || entity.displayRarity === Core.RARITY_LABELS[entity.rarity])
@@ -162,7 +226,7 @@ export function editedFields(entity, form, domain = 'item') {
 
 export function editEvent(entity, fields, lock, domain = 'item') {
   const patch = { id: entity.id, action: null, op: 'merge', fields, lock };
-  if (domain === 'skill') return { domain: 'skill', kind: 'patch', reader: true, patch };
+  if (domain === 'skill' || domain === 'monster') return { domain, kind: 'patch', reader: true, patch };
   return {
     kind: 'patch',
     reader: true,
@@ -204,7 +268,7 @@ function controlHtml(field, entity) {
       .map(([key, label]) => option(key, label, key === value))
       .join('')}</select>`;
   if (field.kind === 'pairs') return `<textarea id="${id}" rows="4">${Core.esc(listText(value))}</textarea>`;
-  if (field.kind === 'lines') return `<textarea id="${id}" rows="4">${Core.esc((value || []).join('\n'))}</textarea>`;
+  if (field.kind === 'lines') return `<textarea id="${id}" rows="3">${Core.esc((value || []).join('\n'))}</textarea>`;
   if (field.kind === 'area')
     return `<textarea id="${id}" rows="3" maxlength="${field.max}">${Core.esc(value ?? '')}</textarea>`;
   if (field.kind === 'number')
@@ -214,7 +278,8 @@ function controlHtml(field, entity) {
 
 function formHtml(entity, domain) {
   const spec = specOf(domain);
-  const locked = new Set(Array.isArray(entity.locked) ? entity.locked : []);
+  const supportsLocks = spec.lockable.length > 0;
+  const locked = new Set(supportsLocks && Array.isArray(entity.locked) ? entity.locked : []);
   // A div, not a label: a label would forward taps on its text to the lock button.
   const fieldHtml = (field) => {
     const on = locked.has(field.key);
@@ -226,7 +291,10 @@ function formHtml(entity, domain) {
           : field.kind === 'number'
             ? t('ui-editor.number-hint', field.min, field.max)
             : '';
-    return `<div class="field${WIDE.has(field.kind) ? ' wide' : ''}${on ? ' on' : ''}" data-field="${field.key}"><div class="head"><span>${field.label}</span><button class="lk" type="button" data-key="${field.key}" aria-pressed="${on}" title="${t('ui-editor.lock-toggle')}">${on ? '🔒' : '🔓'}</button></div>${hint ? `<small>${hint}</small>` : ''}${controlHtml(field, entity)}</div>`;
+    const lockBtn = supportsLocks
+      ? `<button class="lk" type="button" data-key="${field.key}" aria-pressed="${on}" title="${t('ui-editor.lock-toggle')}">${on ? '🔒' : '🔓'}</button>`
+      : '';
+    return `<div class="field${WIDE.has(field.kind) ? ' wide' : ''}${on ? ' on' : ''}" data-field="${field.key}"><div class="head"><span>${field.label}</span>${lockBtn}</div>${hint ? `<small>${hint}</small>` : ''}${controlHtml(field, entity)}</div>`;
   };
   const grid = spec.fields
     .filter((field) => !WIDE.has(field.kind))
@@ -236,11 +304,14 @@ function formHtml(entity, domain) {
     .filter((field) => WIDE.has(field.kind))
     .map(fieldHtml)
     .join('');
-  return `<main id="itemx-editor"><header><h2>${spec.title}</h2><button id="ix-e-close" type="button">${t('ui-editor.close')}</button></header><p id="ix-e-target"></p><section><p class="note">${domain === 'skill' ? t('ui-editor.skill-lock-note') : t('ui-editor.lock-note')}</p><div class="bulk"><button id="ix-e-lock-all" type="button">${t('ui-editor.lock-all')}</button><button id="ix-e-unlock-all" type="button">${t('ui-editor.unlock-all')}</button></div><div class="grid">${grid}</div>${wide}<div class="actions"><button id="ix-e-save" type="button">${t('ui-editor.save')}</button></div></section><p id="ix-e-status" role="status" aria-live="polite"></p></main>`;
+  const bulk = supportsLocks
+    ? `<div class="bulk"><button id="ix-e-lock-all" type="button">${t('ui-editor.lock-all')}</button><button id="ix-e-unlock-all" type="button">${t('ui-editor.unlock-all')}</button></div>`
+    : '';
+  return `<main id="itemx-editor"><header><h2>${spec.title}</h2><button id="ix-e-close" type="button">${t('ui-editor.close')}</button></header><p id="ix-e-target"></p><div class="unsaved" id="ix-e-unsaved" hidden><p>${t('ui-editor.unsaved-ask')}</p><div class="actions"><button id="ix-e-discard" type="button">${t('ui-editor.unsaved-discard')}</button><button id="ix-e-stay" type="button">${t('ui-editor.unsaved-stay')}</button></div></div><section><p class="note">${spec.lockNote}</p>${bulk}<div class="grid">${grid}</div>${wide}<div class="actions"><button id="ix-e-save" type="button">${t('ui-editor.save')}</button></div></section><p id="ix-e-status" role="status" aria-live="polite"></p></main>`;
 }
 
 const STYLE =
-  'body{margin:0;background:#0c121c;color:#e4eaf4;font:15px/1.6 system-ui}#itemx-editor{max-width:720px;margin:auto;padding:20px;box-sizing:border-box}#itemx-editor header{display:flex;align-items:center;justify-content:space-between;gap:12px}#itemx-editor h2{margin:0;font-size:1.15rem}#itemx-editor section{padding:16px;margin:16px 0;border:1px solid #33435d;border-radius:12px}#itemx-editor .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:10px 14px}#itemx-editor .field{display:grid;gap:4px;min-width:0;font-size:.85rem;color:#b9c6da}#itemx-editor .field.wide{margin-top:14px}#itemx-editor .field small{color:#7d8ba4;font-size:.75rem}#itemx-editor .head{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:34px}#itemx-editor .head>span{min-width:0;overflow-wrap:anywhere}#itemx-editor .lk{flex:0 0 auto;min-width:40px;min-height:32px;margin:0;padding:0 8px;border-color:#36445a;background:#111a28;font-size:.95rem;line-height:1;opacity:.6}#itemx-editor .field.on .lk{border-color:#d4af6e;background:#292316;opacity:1}#itemx-editor .field.on>.head>span{color:#f3dcaa;font-weight:700}#itemx-editor .field.on input,#itemx-editor .field.on select,#itemx-editor .field.on textarea{border-color:#8a7240}#itemx-editor .bulk{margin:8px 0 14px}#itemx-editor input[type=text],#itemx-editor select,#itemx-editor textarea{box-sizing:border-box;width:100%;padding:9px 10px;background:#090e17;color:#e4eaf4;border:1px solid #40516c;border-radius:8px;font:inherit}#itemx-editor textarea{resize:vertical;line-height:1.5}#itemx-editor button{padding:10px 14px;margin:4px 8px 4px 0;border:1px solid #536884;border-radius:8px;background:#1a2940;color:#eef3fc;font:inherit;cursor:pointer}#itemx-editor #ix-e-save{border-color:#d4af6e;background:#292316;color:#f3dcaa;font-weight:700}#itemx-editor [hidden]{display:none}#itemx-editor .note{margin:6px 0 0;color:#8f9db4;font-size:.8rem;overflow-wrap:anywhere}#itemx-editor .actions{margin-top:14px}#ix-e-status{padding:10px;background:#142137;overflow-wrap:anywhere}#ix-e-status:empty{display:none}';
+  'body{margin:0;background:var(--ixm-bg);color:var(--ixm-fg);font:15px/1.6 system-ui}#itemx-editor{max-width:720px;margin:auto;padding:20px;box-sizing:border-box}#itemx-editor header{display:flex;align-items:center;justify-content:space-between;gap:12px}#itemx-editor h2{margin:0;font-size:1.15rem}#itemx-editor section{padding:16px;margin:16px 0;border:1px solid var(--ixm-line);border-radius:12px;background:var(--ixm-card)}#itemx-editor .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:10px 14px}#itemx-editor .field{display:grid;gap:4px;min-width:0;font-size:.85rem;color:var(--ixm-muted)}#itemx-editor .field.wide{margin-top:14px}#itemx-editor .field small{color:var(--ixm-dim);font-size:.75rem}#itemx-editor .head{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:34px}#itemx-editor .head>span{min-width:0;overflow-wrap:anywhere}#itemx-editor .lk{flex:0 0 auto;min-width:44px;min-height:36px;margin:0;padding:0 8px;border-color:var(--ixm-lk-line);background:var(--ixm-lk-bg);font-size:.95rem;line-height:1;opacity:.65}#itemx-editor .field.on .lk{border-color:var(--ixm-accent);background:var(--ixm-accent-bg);opacity:1}#itemx-editor .field.on>.head>span{color:var(--ixm-accent-fg);font-weight:700}#itemx-editor .field.on input,#itemx-editor .field.on select,#itemx-editor .field.on textarea{border-color:var(--ixm-accent)}#itemx-editor .bulk{margin:8px 0 14px}#itemx-editor input[type=text],#itemx-editor select,#itemx-editor textarea{box-sizing:border-box;width:100%;padding:9px 10px;background:var(--ixm-input);color:var(--ixm-fg);border:1px solid var(--ixm-input-line);border-radius:8px;font:inherit}#itemx-editor textarea{resize:vertical;line-height:1.5}#itemx-editor button{min-height:44px;padding:10px 14px;margin:4px 8px 4px 0;border:1px solid var(--ixm-btn-line);border-radius:8px;background:var(--ixm-btn);color:var(--ixm-btn-fg);font:inherit;cursor:pointer}#itemx-editor #ix-e-save{border-color:var(--ixm-accent);background:var(--ixm-accent-bg);color:var(--ixm-accent-fg);font-weight:700}#itemx-editor [hidden]{display:none}#itemx-editor .note{margin:6px 0 0;color:var(--ixm-muted);font-size:.8rem;overflow-wrap:anywhere}#itemx-editor .actions{margin-top:14px}#itemx-editor .unsaved{display:grid;gap:8px;margin:12px 0;padding:12px;border:1px solid var(--ixm-danger-line);border-radius:10px;background:var(--ixm-danger-bg);color:var(--ixm-danger-fg)}#itemx-editor .unsaved p{margin:0;font-weight:700}#itemx-editor #ix-e-discard{border-color:var(--ixm-danger-line);background:var(--ixm-danger-bg);color:var(--ixm-danger-fg);font-weight:800}#ix-e-status{padding:10px;border-radius:8px;background:var(--ixm-status);color:var(--ixm-fg);overflow-wrap:anywhere}#ix-e-status:empty{display:none}';
 
 function readForm(get, domain) {
   const form = {};
@@ -256,7 +327,7 @@ function readForm(get, domain) {
         .slice(0, field.max);
     else form[field.key] = cut(raw, field.max);
   }
-  if (domain !== 'skill' && form.affinity2 && form.affinity2 === form.affinity) form.affinity2 = null;
+  if (domain === 'item' && form.affinity2 && form.affinity2 === form.affinity) form.affinity2 = null;
   return form;
 }
 
@@ -270,18 +341,34 @@ export async function openEntityEditor(loaded, entity, domain = 'item') {
   document.body.innerHTML = formHtml(original, domain);
   const style = document.getElementById('itemx-editor-style') || document.createElement('style');
   style.id = 'itemx-editor-style';
-  style.textContent = STYLE;
+  style.textContent = `${modalThemeCss(effectsSkin())}\n${STYLE}`;
   if (!style.isConnected) document.head.appendChild(style);
   const get = (id) => document.getElementById(id);
-  get('ix-e-target').textContent = t('ui-editor.target', original.name || original.id, original.id);
+  get('ix-e-target').textContent = t('ui-editor.target', original.name || original.id);
+  const unsaved = get('ix-e-unsaved');
   const status = (text) => {
     get('ix-e-status').textContent = text;
   };
+  const locks = new Set(Array.isArray(original.locked) ? original.locked : []);
+  const beforeLocks = spec.lockable.filter((key) => original.locked?.includes(key)).join();
+  const isDirty = () => {
+    const form = readForm(get, domain);
+    const fields = editedFields(original, form, domain);
+    const nextLocks = spec.lockable.filter((key) => locks.has(key)).join();
+    return Object.keys(fields).length > 0 || nextLocks !== beforeLocks;
+  };
+  const onKeyDown = (event) => {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      void requestClose();
+    }
+  };
+  document.addEventListener('keydown', onKeyDown);
   const close = async () => {
+    document.removeEventListener('keydown', onKeyDown);
     style.remove();
     uiState.backupOpen = false;
-    await host().hideContainer();
-    await openRootInventory({ open: true, tab: spec.tab });
+    await reopenDrawerAfterModal(spec.tab);
   };
   const run = async (work) => {
     if (busy) return;
@@ -294,10 +381,21 @@ export async function openEntityEditor(loaded, entity, domain = 'item') {
       busy = false;
     }
   };
+  const requestClose = () =>
+    run(async () => {
+      if (isDirty() && unsaved?.hidden) {
+        unsaved.hidden = false;
+        unsaved.scrollIntoView?.({ block: 'nearest' });
+        return;
+      }
+      await close();
+    });
   const current = (fresh) =>
     domain === 'skill'
       ? fresh.codexSnapshot?.skills?.entries?.[original.id]
-      : fresh.snapshot?.registry?.items?.[original.id];
+      : domain === 'monster'
+        ? fresh.codexSnapshot?.monsters?.entries?.[original.id]
+        : fresh.snapshot?.registry?.items?.[original.id];
   const commit = async (fields, lock, label, done) => {
     const fresh = await cachedOrRebuildCurrent();
     if (!fresh || fresh.key !== loaded.key) throw new Error(t('ui-editor.chat-changed'));
@@ -306,20 +404,26 @@ export async function openEntityEditor(loaded, entity, domain = 'item') {
     await close();
     await showRootFeedback(done, 'success', 3200);
   };
-  const locks = new Set(Array.isArray(original.locked) ? original.locked : []);
   const paint = (key) => {
     const box = document.querySelector(`.field[data-field="${key}"]`);
     if (!box) return;
     const on = locks.has(key);
     box.classList.toggle('on', on);
     const button = box.querySelector('.lk');
-    button.setAttribute('aria-pressed', String(on));
-    button.textContent = on ? '🔒' : '🔓';
+    if (button) {
+      button.setAttribute('aria-pressed', String(on));
+      button.textContent = on ? '🔒' : '🔓';
+    }
   };
   const setLock = (key, on) => {
+    if (!spec.lockable.length) {
+      if (unsaved) unsaved.hidden = true;
+      return;
+    }
     if (on) locks.add(key);
     else locks.delete(key);
     paint(key);
+    if (unsaved) unsaved.hidden = true;
   };
   for (const button of document.querySelectorAll('.lk'))
     button.onclick = () => setLock(button.dataset.key, !locks.has(button.dataset.key));
@@ -331,7 +435,7 @@ export async function openEntityEditor(loaded, entity, domain = 'item') {
       control.addEventListener('change', lockOnEdit);
     }
   }
-  if (domain !== 'skill') {
+  if (domain === 'item') {
     // A grade label that followed the grade follows the new one at once, in the form and in
     // the lock, so the saved label is never an unlocked field a model can set back.
     let shownRarity = original.rarity;
@@ -345,9 +449,15 @@ export async function openEntityEditor(loaded, entity, domain = 'item') {
       setLock('displayRarity', true);
     });
   }
-  get('ix-e-lock-all').onclick = () => spec.lockable.forEach((key) => setLock(key, true));
-  get('ix-e-unlock-all').onclick = () => spec.lockable.forEach((key) => setLock(key, false));
-  get('ix-e-close').onclick = entry('ui-action', () => run(close), true);
+  const lockAll = get('ix-e-lock-all');
+  if (lockAll) lockAll.onclick = () => spec.lockable.forEach((key) => setLock(key, true));
+  const unlockAll = get('ix-e-unlock-all');
+  if (unlockAll) unlockAll.onclick = () => spec.lockable.forEach((key) => setLock(key, false));
+  get('ix-e-close').onclick = entry('ui-action', requestClose, true);
+  get('ix-e-discard').onclick = entry('ui-action', () => run(close), true);
+  get('ix-e-stay').onclick = () => {
+    if (unsaved) unsaved.hidden = true;
+  };
   get('ix-e-save').onclick = entry(
     'ui-action',
     () =>
@@ -366,6 +476,7 @@ export async function openEntityEditor(loaded, entity, domain = 'item') {
   try {
     await host().showContainer('fullscreen');
   } catch (error) {
+    document.removeEventListener('keydown', onKeyDown);
     uiState.backupOpen = false;
     style.remove();
     throw error;

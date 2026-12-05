@@ -183,7 +183,7 @@
   align-items: center;
   gap: 6px;
   color: var(--a);
-  font-size: 0.7rem;
+  font-size: calc(0.7rem * var(--itemx-ui-scale, 1));
   font-weight: 800;
   letter-spacing: 0.02em;
 }
@@ -199,7 +199,7 @@
 .ixp-name {
   display: block;
   margin: 4px 0 5px;
-  font-size: 1.32rem;
+  font-size: calc(1.32rem * var(--itemx-ui-scale, 1));
   font-weight: 800;
   line-height: 1.2;
   letter-spacing: -0.03em;
@@ -210,7 +210,7 @@
   flex-wrap: wrap;
   gap: 4px 10px;
   color: var(--mute);
-  font-size: 0.74rem;
+  font-size: calc(0.74rem * var(--itemx-ui-scale, 1));
   font-weight: 500;
 }
 .ixp-state {
@@ -219,7 +219,7 @@
   gap: 5px;
   padding: 1px 8px 1px 6px;
   border-radius: 999px;
-  font-size: 0.68rem;
+  font-size: calc(0.68rem * var(--itemx-ui-scale, 1));
   font-weight: 800;
 }
 .ixp-state::before {
@@ -233,8 +233,12 @@
 .ixp-more {
   display: none;
   color: var(--mute);
-  font-size: 0.72rem;
+  font-size: calc(0.72rem * var(--itemx-ui-scale, 1));
   font-weight: 700;
+  white-space: nowrap;
+}
+.ixp-static .ixp-hero {
+  cursor: default;
 }
 
 /* 불티: 시드로 위치·크기·속도를 흩뿌린 개별 점(한 점에 애니 하나) */
@@ -351,7 +355,7 @@
   border-radius: 8px;
   background: color-mix(in srgb, var(--c) 14%, rgba(255, 255, 255, 0.03));
   color: color-mix(in srgb, var(--c) 60%, #fff);
-  font-size: 0.72rem;
+  font-size: calc(0.72rem * var(--itemx-ui-scale, 1));
   font-weight: 700;
 }
 .ixp-tag.ixp-combo {
@@ -397,13 +401,13 @@
 .ixp-stat small {
   display: block;
   color: var(--mute);
-  font-size: 0.66rem;
+  font-size: calc(0.66rem * var(--itemx-ui-scale, 1));
   font-weight: 700;
   line-height: 1.4;
 }
 .ixp-stat b {
   display: block;
-  font-size: 1rem;
+  font-size: calc(1rem * var(--itemx-ui-scale, 1));
   font-weight: 800;
   line-height: 1.35;
   letter-spacing: -0.02em;
@@ -412,7 +416,7 @@
   overflow-wrap: anywhere;
 }
 .ixp-stat.ixp-wide b {
-  font-size: 0.84rem;
+  font-size: calc(0.84rem * var(--itemx-ui-scale, 1));
   font-weight: 700;
   line-height: 1.5;
   letter-spacing: -0.01em;
@@ -442,13 +446,13 @@
   max-width: 260px;
   margin-top: 7px;
   color: var(--mute);
-  font-size: 0.68rem;
+  font-size: calc(0.68rem * var(--itemx-ui-scale, 1));
   font-weight: 700;
   line-height: 1.3;
 }
 .ixp-gauge b {
   color: var(--fg);
-  font-size: 0.74rem;
+  font-size: calc(0.74rem * var(--itemx-ui-scale, 1));
   font-weight: 800;
   font-variant-numeric: tabular-nums;
 }
@@ -488,7 +492,7 @@
 .ixp .ixp-sec {
   margin: 14px 0 0;
   color: var(--mute);
-  font-size: 0.66rem;
+  font-size: calc(0.66rem * var(--itemx-ui-scale, 1));
   font-weight: 800;
   letter-spacing: 0.08em;
   line-height: 1.4;
@@ -503,7 +507,7 @@
   position: relative;
   margin: 0;
   padding: 4px 0 4px 26px;
-  font-size: 0.78rem;
+  font-size: calc(0.78rem * var(--itemx-ui-scale, 1));
   line-height: 1.5;
   color: #a9afbd;
 }
@@ -514,7 +518,7 @@
   left: 0;
   top: 6px;
   color: var(--p);
-  font-size: 0.68rem;
+  font-size: calc(0.68rem * var(--itemx-ui-scale, 1));
   font-weight: 900;
   line-height: 1.4;
   font-variant-numeric: tabular-nums;
@@ -525,7 +529,7 @@
 .ixp-list b {
   display: block;
   color: var(--fg);
-  font-size: 0.84rem;
+  font-size: calc(0.84rem * var(--itemx-ui-scale, 1));
   font-weight: 800;
 }
 .ixp .ixp-list li.aug b small {
@@ -545,54 +549,54 @@
   padding: 11px 0 0;
   border-top: 1px solid var(--hair);
   color: #868c9b;
-  font-size: 0.76rem;
+  font-size: calc(0.76rem * var(--itemx-ui-scale, 1));
   line-height: 1.65;
 }
 
 /* ── 접힘: 지난 카드는 한 줄 ── */
 /* 접힌 카드는 62px 이다. 펼친 카드의 360px 를 그대로 예약하면 아직 그려진 적 없는
  * 접힌 카드마다 300px 씩 남아 스크롤 위치가 튄다 */
-.ixp:not([open]) {
+details.ixp:not([open]) {
   --ixr: 16px;
   contain-intrinsic-size: auto 62px;
 }
-.ixp:not([open]) .ixp-hero {
+details.ixp:not([open]) .ixp-hero {
   grid-template-columns: 40px minmax(0, 1fr) auto;
   gap: 12px;
   padding: 10px 14px;
 }
-.ixp:not([open]) .ixp-icon {
+details.ixp:not([open]) .ixp-icon {
   width: 40px;
   height: 40px;
   border-radius: 12px;
 }
-.ixp:not([open]) .ixp-icon > span {
+details.ixp:not([open]) .ixp-icon > span {
   font-size: 1.25rem;
 }
-.ixp:not([open]) .ixp-x {
+details.ixp:not([open]) .ixp-x {
   display: none;
 }
-.ixp:not([open]) .ixp-name {
+details.ixp:not([open]) .ixp-name {
   margin: 1px 0 0;
-  font-size: 0.95rem;
+  font-size: calc(0.95rem * var(--itemx-ui-scale, 1));
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.ixp:not([open]) .ixp-sub,
-.ixp:not([open]) .ixp-gauge,
-.ixp:not([open]) .ixp-track {
+details.ixp:not([open]) .ixp-sub,
+details.ixp:not([open]) .ixp-gauge,
+details.ixp:not([open]) .ixp-track {
   display: none;
 }
-.ixp:not([open]) .ixp-more {
+details.ixp:not([open]) .ixp-more {
   display: block;
 }
-.ixp:not([open]) .ixp-spark,
-.ixp:not([open]) .ixp-rim {
+details.ixp:not([open]) .ixp-spark,
+details.ixp:not([open]) .ixp-rim {
   display: none;
 }
-.ixp:not([open]) .ixp-hero::before,
-.ixp:not([open]) .ixp-hero::after {
+details.ixp:not([open]) .ixp-hero::before,
+details.ixp:not([open]) .ixp-hero::after {
   animation: none;
 }
 
@@ -817,7 +821,7 @@
     font-size: 1.8rem;
   }
   .ixp-name {
-    font-size: 1.16rem;
+    font-size: calc(1.16rem * var(--itemx-ui-scale, 1));
   }
   .ixp-body {
     padding: 0 16px 16px;
@@ -1204,7 +1208,7 @@
 .ixp-r-legendary .ixp-name,
 .ixp-r-mythical .ixp-name,
 .ixp-r-empyrean .ixp-name {
-  font-size: 1.42rem;
+  font-size: calc(1.42rem * var(--itemx-ui-scale, 1));
   font-weight: 900;
 }
 
@@ -1233,22 +1237,22 @@
 }
 
 /* 접힘·정지·봉인에서는 강화층을 끈다 */
-.ixp:not([open]) .ixp-sig,
-.ixp:not([open]) .ixp-sheen,
-.ixp:not([open]) .ixp-edge {
+details.ixp:not([open]) .ixp-sig,
+details.ixp:not([open]) .ixp-sheen,
+details.ixp:not([open]) .ixp-edge {
   display: none;
 }
-.ixp:not([open]) .ixp-rank {
+details.ixp:not([open]) .ixp-rank {
   padding: 0;
   background: none;
   box-shadow: none;
   color: var(--a);
 }
-.ixp:not([open]) .ixp-rank::before {
+details.ixp:not([open]) .ixp-rank::before {
   background: var(--a);
 }
-.ixp:not([open]) .ixp-name {
-  font-size: 0.95rem;
+details.ixp:not([open]) .ixp-name {
+  font-size: calc(0.95rem * var(--itemx-ui-scale, 1));
 }
 .ixp-c-sealed .ixp-sig,
 .ixp-c-sealed .ixp-sheen,
@@ -1263,7 +1267,7 @@
   .ixp-r-legendary .ixp-name,
   .ixp-r-mythical .ixp-name,
   .ixp-r-empyrean .ixp-name {
-    font-size: 1.24rem;
+    font-size: calc(1.24rem * var(--itemx-ui-scale, 1));
   }
 }
 
@@ -1452,15 +1456,15 @@
     transform: scale(1);
   }
 }
-.ixp:not([open]) .ixp-swarm {
+details.ixp:not([open]) .ixp-swarm {
   display: none;
 }
-.ixp:not([open]) .ixp-shock,
-.ixp:not([open]) .ixp-burst {
+details.ixp:not([open]) .ixp-shock,
+details.ixp:not([open]) .ixp-burst {
   left: 34px;
   top: 30px;
 }
-.ixp:not([open]) .ixp-flash {
+details.ixp:not([open]) .ixp-flash {
   background: radial-gradient(
     60% 120% at 34px 30px,
     #fff,
@@ -1531,7 +1535,7 @@
 .ixp.ixp-classic .ixp-stat {
   background: rgba(8, 8, 12, 0.5);
 }
-.ixp:not([open]) .ixp-cfx {
+details.ixp:not([open]) .ixp-cfx {
   display: none;
 }
 .ixp-c-sealed .ixp-cfx {
@@ -1581,8 +1585,21 @@
 .ixp-codex .ixp-hero {
   grid-template-columns: 72px minmax(0, 1fr) auto;
 }
-.ixp-codex:not([open]) .ixp-hero {
+details.ixp-codex:not([open]) .ixp-hero {
   grid-template-columns: 40px minmax(0, 1fr) auto;
+}
+.ixp-hero-end {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  align-self: start;
+}
+details.ixp:not([open]) .ixp-hero-end {
+  flex-direction: row;
+  align-items: center;
+  align-self: center;
+  gap: 8px;
 }
 .ixp-ev {
   align-self: start;
@@ -1594,18 +1611,18 @@
   background: color-mix(in srgb, var(--p) 16%, rgba(255, 255, 255, 0.04));
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--p) 42%, transparent);
   color: color-mix(in srgb, var(--p) 55%, #fff);
-  font-size: 0.68rem;
+  font-size: calc(0.68rem * var(--itemx-ui-scale, 1));
   font-weight: 800;
   white-space: nowrap;
 }
-.ixp:not([open]) .ixp-ev {
+details.ixp:not([open]) .ixp-ev {
   align-self: center;
 }
 /* 아이템 카드의 사건 칩: 등급 옆에 작게. 접혀도 획득·변경·양도·관찰이 구분된다 */
 .ixp .ixp-ev.ixp-ev-in {
   margin-left: 8px;
   padding: 1px 7px;
-  font-size: 0.62rem;
+  font-size: calc(0.62rem * var(--itemx-ui-scale, 1));
   line-height: 1.45;
   letter-spacing: 0;
 }
@@ -1624,18 +1641,22 @@
   box-shadow: inset 0 0 0 1px rgba(138, 144, 160, 0.5);
   color: #b6bcc9;
 }
-/* 화폐 잔액: 접히면 아이콘 배지가 숨으므로 등급 옆에 다시 적는다 */
-.ixp .ixp-bal {
+/* 화폐 잔액 및 접힌 수량·레벨: 접히면 아이콘 배지가 숨으므로 등급 옆에 다시 적는다 */
+.ixp .ixp-bal,
+.ixp .ixp-qty {
   display: none;
   margin-left: 8px;
   color: var(--fg);
-  font-size: 0.72rem;
+  font-size: calc(0.72rem * var(--itemx-ui-scale, 1));
   font-weight: 800;
   line-height: 1.45;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
-.ixp:not([open]) .ixp-bal {
+details.ixp:not([open]) .ixp-bal {
+  display: inline-block;
+}
+details.ixp:not([open]) .ixp-qty {
   display: inline-block;
 }
 .ixp-ev-live::before,
@@ -1689,20 +1710,20 @@
   border-radius: 0 10px 10px 0;
   background: rgba(255, 255, 255, 0.035);
   color: #c3c7d1;
-  font-size: 0.8rem;
+  font-size: calc(0.8rem * var(--itemx-ui-scale, 1));
   line-height: 1.6;
 }
 .ixp-note b {
   display: block;
   margin-bottom: 2px;
   color: var(--mute);
-  font-size: 0.66rem;
+  font-size: calc(0.66rem * var(--itemx-ui-scale, 1));
   font-weight: 700;
 }
 .ixp .ixp-id {
   margin: 12px 0 0;
   color: var(--mute);
-  font-size: 0.66rem;
+  font-size: calc(0.66rem * var(--itemx-ui-scale, 1));
 }
 /* 조우 경과: 이름 밑 한 줄, 조우 ── 결과 */
 .ixp-track {
@@ -1717,7 +1738,7 @@
   align-items: center;
   gap: 7px;
   color: var(--mute);
-  font-size: 0.72rem;
+  font-size: calc(0.72rem * var(--itemx-ui-scale, 1));
   font-weight: 800;
   white-space: nowrap;
 }
@@ -1798,7 +1819,7 @@
   .ixp-codex .ixp-hero {
     grid-template-columns: 60px minmax(0, 1fr) auto;
   }
-  .ixp-codex:not([open]) .ixp-hero {
+  details.ixp-codex:not([open]) .ixp-hero {
     grid-template-columns: 40px minmax(0, 1fr) auto;
   }
 }
@@ -1819,11 +1840,15 @@
   border-radius: 8px;
   background: linear-gradient(180deg, rgba(40, 70, 120, 0.32), rgba(14, 22, 38, 0.55));
   color: #cfd6e2;
-  font-size: 0.82rem;
+  font-size: calc(0.82rem * var(--itemx-ui-scale, 1));
   line-height: 1.55;
   text-align: left;
   overflow: hidden;
   overflow-wrap: anywhere;
+}
+.ixs.ixs-under,
+.ixs:has(> .ixs-h-compact) {
+  margin-top: 0.35rem;
 }
 .ixs-h {
   display: flex;
@@ -1834,6 +1859,9 @@
   border-bottom: 1px solid rgba(120, 170, 255, 0.25);
   background: rgba(90, 140, 230, 0.16);
   line-height: 1.4;
+}
+.ixs-h.ixs-h-compact {
+  padding: 4px 10px;
 }
 .ixs-h > b {
   flex: 1;
@@ -1868,7 +1896,10 @@
   border-top: 1px dashed rgba(120, 170, 255, 0.15);
 }
 .ixs-row > span {
-  flex: 0 0 3.4em;
+  flex: 0 0 auto;
+  min-width: 3.6em;
+  max-width: 9em;
+  word-break: keep-all;
   color: #8a97ab;
 }
 .ixs-row > b {

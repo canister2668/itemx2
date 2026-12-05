@@ -489,7 +489,8 @@ function nestedPairs(xml, singular, max = 12) {
   while ((m = re.exec(String(xml))) && out.length < max) {
     const name = field(m[1], `${singular}name`) || field(m[1], 'name');
     const desc = field(m[1], `${singular}desc`) || field(m[1], 'desc') || field(m[1], 'description');
-    if (name) out.push({ name: clean(name, 160), desc: clean(desc, 800) });
+    if (name && (!placeholderValue(name) || (desc && !placeholderValue(desc))))
+      out.push({ name: clean(name, 160), desc: clean(desc, 800) });
   }
   return out;
 }
@@ -509,7 +510,9 @@ function providedFields(raw) {
   for (const [key, value] of Object.entries(raw || {})) {
     const canonical = FIELD_ALIASES[String(key).toLowerCase()] || FIELD_ALIASES[key];
     if (!canonical || value == null) continue;
-    if (Array.isArray(value) ? value.length > 0 : clean(value) !== '') out.push(canonical);
+    // A placeholder (`미상`, `...`) is not a value: it must not empty a field a
+    // reappraisal leaves out.
+    if (Array.isArray(value) ? value.length > 0 : clean(value) !== '' && !placeholderValue(value)) out.push(canonical);
   }
   return [...new Set(out)];
 }
@@ -551,13 +554,13 @@ function normalizeItem(raw, seed = '') {
     rarity,
     displayRarity: (placeholderValue(f.displayrarity) ? '' : clean(f.displayrarity, 80)) || RARITY_LABELS[rarity],
     power: placeholderValue(f.power) ? '' : clean(f.power, 160),
-    required: clean(f.required, 160),
-    durability: clean(f.durability, 160),
-    cost: clean(f.cost, 160),
+    required: placeholderValue(f.required) ? '' : clean(f.required, 160),
+    durability: placeholderValue(f.durability) ? '' : clean(f.durability, 160),
+    cost: placeholderValue(f.cost) ? '' : clean(f.cost, 160),
     possession,
     location,
     count,
-    slot: clean(f.slot, 80) || null,
+    slot: (placeholderValue(f.slot) ? '' : clean(f.slot, 80)) || null,
     pin: /^(1|true)$/i.test(f.pin || ''),
     ...(flag(f.currency) || currencyType(f.type) || /^money_/i.test(id) ? { currency: true } : {}),
     trivia: placeholderValue(f.trivia) ? '' : clean(f.trivia, 1200),
@@ -569,7 +572,7 @@ function normalizeItem(raw, seed = '') {
       ? raw.effects
           .slice(0, 12)
           .map((x) => ({ name: clean(x.name, 160), desc: clean(x.desc, 800) }))
-          .filter((x) => x.name)
+          .filter((x) => x.name && (!placeholderValue(x.name) || (x.desc && !placeholderValue(x.desc))))
       : listPairs(f.effects),
     augments: Array.isArray(raw.augments)
       ? raw.augments
@@ -781,6 +784,7 @@ function applyExam(reg, source, reader = false) {
   const provided = new Set(item._provided || []);
   delete item._provided;
   delete item.locked;
+  delete item.bare;
   if (prev) {
     // Omitted appraisal fields are not evidence that established details
     // became empty. Explicit patches remain the way to clear a field.
@@ -801,9 +805,14 @@ function applyExam(reg, source, reader = false) {
       effects: 'effects',
       augments: 'augments'
     };
-    for (const [property, provenance] of Object.entries(descriptive)) {
-      if (!provided.has(provenance)) item[property] = clone(prev[property]);
-    }
+    // A bare entry a transform made before this exam has no details of its own.
+    if (!prev.bare)
+      for (const [property, provenance] of Object.entries(descriptive)) {
+        if (provided.has(provenance)) continue;
+        // A new rarity without its own label takes the label of that rarity.
+        if (property === 'displayRarity' && provided.has('internalrarity')) continue;
+        item[property] = clone(prev[property]);
+      }
     // Fields the reader edited stay as written; a reader's own reappraisal may rewrite them.
     const locked = lockList(prev.locked);
     if (locked.length) {
@@ -818,8 +827,10 @@ function applyExam(reg, source, reader = false) {
     item.slot = prev.slot || null;
     item.count = Math.max(0, Number(prev.count) || 0);
     item.pin = prev.pin === true;
-    if (isCurrency(prev) || item.currency === true) item.currency = true;
-    else if (prev.currency === false) item.currency = false;
+    // A reader who took an item out of the wallet keeps it out; only the
+    // reader's own reappraisal may make it money again.
+    if (prev.currency === false && !(reader && item.currency === true)) item.currency = false;
+    else if (isCurrency(prev) || item.currency === true) item.currency = true;
     else delete item.currency;
     if (prev.removedReason) item.removedReason = prev.removedReason;
   }
@@ -829,8 +840,13 @@ function applyExam(reg, source, reader = false) {
     (item.possession !== 'owned' || (item.slot && slotConflict(reg, item.id, item.slot)))
   ) {
     diagnostic(reg, 'exam_invalid_equipped', item.id);
-    item.possession = 'owned';
-    item.location = 'inventory';
+    // Something seen worn by someone else stays theirs: an observed item is
+    // never promoted to the reader's inventory by an invalid equip.
+    if (item.possession === 'observed') item.location = 'unknown';
+    else {
+      item.possession = 'owned';
+      item.location = 'inventory';
+    }
     item.slot = null;
   }
   insert(reg, item);
@@ -902,7 +918,10 @@ function applyPatch(reg, patch, reader = false) {
     if (
       !inputs.size ||
       !outputs.size ||
-      [...inputs].some(([id, quantity]) => available(own(reg.items, id)) < quantity)
+      // Only what the reader holds can be worked into something new.
+      [...inputs].some(
+        ([id, quantity]) => own(reg.items, id)?.possession !== 'owned' || available(own(reg.items, id)) < quantity
+      )
     ) {
       diagnostic(reg, 'action_invalid_transform');
       return null;
@@ -924,6 +943,7 @@ function applyPatch(reg, patch, reader = false) {
         return null;
       }
       delete made._provided;
+      made.bare = true;
       affected.set(id, made);
     }
     for (const [id, quantity] of inputs)
@@ -1084,7 +1104,8 @@ function applyPatch(reg, patch, reader = false) {
     if (before) holdLocked(item, before, held);
   } else if (patch.op === 'remove') {
     // Money never leaves the wallet: losing all of it is a held balance of 0.
-    const money = isCurrency(item);
+    // The reader deleting it from the item list removes it for real.
+    const money = isCurrency(item) && !reader && patch.reason !== 'manual_remove';
     item.possession = money ? 'owned' : 'removed';
     item.location = money ? 'inventory' : 'unknown';
     item.slot = null;
@@ -1447,6 +1468,7 @@ export {
   AFFINITIES,
   CONDITIONS,
   esc,
+  decodeEntities,
   fnv1a,
   marker,
   decodePayload,

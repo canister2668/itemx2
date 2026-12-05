@@ -164,14 +164,16 @@ test('API v3 runtime processes, commits, injects and renders one real turn', asy
     ],
     'main'
   );
-  // Default tail placement: right before the latest user turn, so the
-  // history prefix stays cacheable between turns.
-  assert.equal(request.length, 3);
-  assert.equal(request[0].role, 'assistant');
-  assert.equal(request[1].name, 'ITEMX_2_PROTOCOL');
-  assert.match(request[1].content, /runtime_blade/);
-  assert.equal(request[2].role, 'user');
-  assert.equal(request[0].content.includes('<!--ix:'), false);
+  // Default layout: the settings-only rules first (cacheable prefix), the
+  // per-turn state right before the latest user turn.
+  assert.equal(request.length, 4);
+  assert.equal(request[0].name, 'ITEMX_2_PROTOCOL');
+  assert.doesNotMatch(request[0].content, /runtime_blade/);
+  assert.equal(request[1].role, 'assistant');
+  assert.equal(request[2].name, 'ITEMX_2_PROTOCOL');
+  assert.match(request[2].content, /runtime_blade/);
+  assert.equal(request[3].role, 'user');
+  assert.equal(request[1].content.includes('<!--ix:'), false);
   const readsBeforeCachedRequest = chatReads;
   const continuationRequest = await replacers.beforeRequest(
     [

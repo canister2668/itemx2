@@ -124,7 +124,8 @@ function plainPortraitPool(rows, entity) {
   const pool = new Set();
   const wanted = identities.map(assetWords).filter((words) => words.length);
   for (const words of wanted)
-    for (const word of words) if (word.length >= 3) for (const one of index.byToken.get(word) || []) pool.add(one);
+    for (const word of words)
+      if (Codex.indexableToken(word)) for (const one of index.byToken.get(word) || []) pool.add(one);
   // The base of an asset is its name without the last word (pose or emotion).
   const bases = [...pool]
     .map((one) => ({ one, base: one.kind ? one.family : one.stem.slice(0, Math.max(0, lastSeparator(one.stem))) }))

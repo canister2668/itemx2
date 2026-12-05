@@ -5,8 +5,10 @@ import * as WorkQueue from './work-queue.js';
 export const workQueue = WorkQueue.create();
 
 // Model hooks may run while a commit-lane job waits on the model; drawer and
-// host-DOM work has its own lane.
-const REENTRANT = ['output', 'before-request', 'after-request'];
+// host-DOM work has its own lane. Drawer clicks may also run then: the
+// auxiliary pass holds the commit lane for the whole model call (up to its
+// timeout), and its own write re-reads the chat when it resumes.
+const REENTRANT = ['output', 'before-request', 'after-request', 'ui-action'];
 const VIEW = ['portraits', 'update'];
 export const dispatch = (kind, work, unique = false, options = {}) =>
   workQueue.enqueue({

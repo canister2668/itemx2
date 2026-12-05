@@ -279,7 +279,9 @@ export function stampFrom(doc, chat, index) {
 // Read-modify-write of the chat's document. `change(doc, latest)` edits `doc`
 // in place and may return `{ chat }` with replacement messages, or false to
 // write nothing. The write lands only if the chat is still the one read.
-const bytesOf = (doc) => new TextEncoder().encode(JSON.stringify(doc)).length;
+// Whether serialized text reaches `limit` UTF-8 bytes. A UTF-16 unit is at
+// most three bytes, so short text needs no encoding pass.
+const reachesBytes = (text, limit) => text.length * 3 >= limit && new TextEncoder().encode(text).length >= limit;
 
 // A prune that removed nothing is not tried again (it serializes and rewrites
 // every frozen card of a document over the limit) until the document gains
@@ -298,14 +300,21 @@ export async function writeDocument(ctx, change, { idle = true } = {}) {
   // At the storage limit a write prunes what is provably gone, when it can and
   // the bot has not turned automatic cleanup off.
   const pruneAt = `${doc.seq}:${chat.message?.length ?? 0}`;
+  // Serialized once: the size check and the write share the text unless a
+  // prune ran.
+  let text = JSON.stringify(doc);
   if (
     !(pruneIdle.key === ctx.key && pruneIdle.at === pruneAt) &&
-    bytesOf(doc) >= ITEMX_STORAGE_WARNING_BYTES &&
+    reachesBytes(text, ITEMX_STORAGE_WARNING_BYTES) &&
     !pruneBlocker(chat) &&
     (!ctx.character || (await settingsFor(ctx.character)).autoPruneEnabled)
-  )
-    pruneIdle = pruneDocument(doc, chat) ? { key: '', at: '' } : { key: ctx.key, at: pruneAt };
-  const next = withDocument(chat, doc);
+  ) {
+    const pruned = pruneDocument(doc, chat);
+    pruneIdle = pruned ? { key: '', at: '' } : { key: ctx.key, at: pruneAt };
+    // A prune also re-freezes the cards it keeps, even when it removed nothing.
+    text = JSON.stringify(doc);
+  }
+  const next = withDocument(chat, doc, text);
   const written = await saveChat(ctx.characterIndex, ctx.chatIndex, next, latest);
   if (activeContextKey() === ctx.key) invalidateLoaded();
   return { chat: written, doc };

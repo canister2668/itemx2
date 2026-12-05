@@ -396,9 +396,6 @@
   "ui-panel.028": "⚔️ 조우",
   "ui-panel.029": "✨ 스킬",
   "ui-panel.030": "📦 인벤",
-  "ui-panel.034": "◇ 이펙트 OFF",
-  "ui-panel.035": "✨ 이펙트 ON",
-  "ui-panel.036": " · 첫 60점",
   "ui-panel.038": "ON · 최근 30건",
   "ui-panel.049": "관찰",
   "ui-panel.051": "보유",
@@ -489,7 +486,6 @@
     ""
   ],
   "ui-panel.137.1": "화면과 모델 연결을 준비하고 있습니다.",
-  "ui-panel.107.1": "· 위협",
   "ui-panel.098.1": "📚 로어북 공개 정보로 보완된 기록",
   "ui-panel.083.1": "‹ 스킬 목록",
   "ui-panel.082.1": "‹ 조우 목록",
@@ -497,7 +493,7 @@
   "ui-panel.058.2": "소모품 자동 보관",
   "ui-panel.058.3": "정상 응답이 완료된 새 입력만 계산합니다. 무기·스킬·조우는 자동 보관하지 않습니다. 원본 사건은 삭제하지 않습니다.",
   "ui-panel.054.1": "검색어",
-  "ui-panel.054.2": "이름·종류로 검색 (탭해서 입력)",
+  "ui-panel.054.2": "이름·종류·속성·효과·설명으로 검색",
   "ui-panel.054.3": "검색",
   "ui-panel.054.4": "초기화",
   "ui-panel.053.1": "인벤토리 여는 중",
@@ -521,7 +517,6 @@
   "ui-panel.037.6": "항목",
   "ui-panel.037.7": "마지막 오류",
   "ui-panel.037.8": "로그 비우기",
-  "ui-panel.033.1": "채팅별 저장소",
   "ui-panel.033.2": "점",
   "ui-panel.032.1": "장착·봉인·본문에서 다시 언급된 스킬만 모델 문맥에 제한적으로 전달됩니다.",
   "ui-panel.031.1": "단순 등장인물 목록이 아니라 실제 적대·전투·합의된 대련만 기록합니다.",
@@ -653,7 +648,7 @@
   "render.073": "내구",
   "backup.001": "ITEMX 백업 형식이 올바르지 않습니다. 원본 백업 파일을 선택해 주세요.",
   "backup.002": "백업은 32 MiB 이하의 JSON 파일이어야 합니다.",
-  "status.ready": "UI 준비",
+  "status.ready": "준비됨",
   "aux.cancelled": "보조 복구 취소됨",
   "aux.cancel": "취소",
   "aux.cancel-label": "보조 복구 취소",
@@ -768,9 +763,8 @@
   "ui-editor.title": "아이템 정보 수정",
   "ui-editor.close": "닫기",
   "ui-editor.target": [
-    "",
-    " (id: ",
-    ")"
+    "대상 · ",
+    ""
   ],
   "ui-editor.name": "이름",
   "ui-editor.type": "분류",
@@ -855,5 +849,44 @@
   "ui-settings.author-note-save": "저장",
   "ui-settings.author-note-clear": "모두 지우기",
   "ui-settings.author-note-saved": "작가 지침을 저장했습니다. 다음 요청부터 적용됩니다.",
-  "ui-settings.author-note-cleared": "작가 지침을 비웠습니다."
+  "ui-settings.author-note-cleared": "작가 지침을 비웠습니다.",
+  "ui-settings.display-override-title": "이 봇만 화면 설정 따로 쓰기",
+  "ui-settings.display-override-global": "끄면 스킨·글자 크기·이펙트·재화 표시를 모든 봇이 함께 씁니다.",
+  "ui-settings.display-override-bot": "이 봇만 화면 설정을 따로 저장합니다. 끄면 전체 기본값으로 돌아갑니다.",
+  "ui-settings.display-override-status-global": "화면 설정 · 전체 기본값 따름",
+  "ui-settings.display-override-status-bot": "화면 설정 · 이 봇 전용 사용",
+  "ui-editor.unsaved-ask": "저장하지 않은 변경 사항이 있습니다. 닫을까요?",
+  "ui-editor.unsaved-discard": "저장 안 하고 닫기",
+  "ui-editor.unsaved-stay": "계속 편집",
+  "ui-editor.monster-title": "조우 정보 수정",
+  "ui-editor.monster-lock-note": "이름·종류·위협도·관계·상태·약점·내성·기술·설명·결과를 직접 고칠 수 있습니다. 저장하면 이 채팅 기록에 바로 반영됩니다.",
+  "ui-editor.monster-kind": "분류",
+  "ui-editor.monster-portrait": "초상화 키",
+  "ui-editor.monster-aliases": "별칭",
+  "ui-panel.sort-recent": "최신순",
+  "ui-panel.sort-rarity": "등급순",
+  "ui-panel.sort-name": "이름순",
+  "ui-panel.sort-equipped": "장착 우선",
+  "ui-panel.quick-equip": "장착",
+  "ui-panel.quick-unequip": "장착 해제",
+  "ui-panel.quick-count": "수량 변경",
+  "ui-panel.quick-count-title": [
+    "수량 변경 · ",
+    ""
+  ],
+  "ui-panel.quick-count-note": "0 이상의 숫자를 입력하세요. 일반 아이템을 0으로 바꾸면 인벤토리에서 소모 완료 처리됩니다.",
+  "ui-panel.quick-count-invalid": "0 이상의 정수를 입력해 주세요.",
+  "ui-panel.quick-equip-done": [
+    "",
+    "을(를) 장착했습니다"
+  ],
+  "ui-panel.quick-unequip-done": [
+    "",
+    "의 장착을 해제했습니다"
+  ],
+  "ui-panel.quick-count-done": [
+    "",
+    " 수량을 ",
+    "으로 변경했습니다"
+  ]
 }

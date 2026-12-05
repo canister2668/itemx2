@@ -164,7 +164,7 @@ test('item detail keeps cards and annotations in one vertical flex child', async
   const css = await presentationCss();
   assert.match(
     p.itemDetailHtml(p.core.normalizeItem(item).item),
-    /^<div class="itemx2-detail-stack"><details class="ixp /
+    /^<div class="itemx2-detail-stack"><article class="ixp /
   );
   assert.match(css, /\.itemx2-detail-stack\s*\{[^}]*flex-direction: column;[^}]*width: 100%;/);
 });

@@ -331,7 +331,9 @@ test('the tile marks quantity, equipment and affinity without colliding', async 
 
 // ── dead code ──────────────────────────────────────────────────────────
 test('removed card structures do not come back', async () => {
-  const all = `${await css('prism')}\n${await css('cards')}\n${await css('presentation')}`;
+  const classicCss = await css('classic');
+  const cardsCss = await css('cards');
+  const all = `${await css('prism')}\n${cardsCss}\n${classicCss}\n${await css('presentation')}`;
   for (const dead of [
     'itemx-card',
     'itemx-medallion',
@@ -361,6 +363,14 @@ test('removed card structures do not come back', async () => {
   ])
     assert.ok(classic.includes(layer), layer);
   assert.match(classic, /itemx2-blend-fire-ice/);
-  for (const selector of ['.ixp-cfx', '.itemx-fx', '.itemx-cond', '.itemx-edge', '.condition-cursed .itemx-cond'])
+  for (const selector of [
+    '.ixp-cfx',
+    '.ixp-cfx .itemx-fx',
+    '.ixp-cfx .itemx-cond',
+    '.ixp-cfx .itemx-edge',
+    '.ixp-cfx.condition-cursed .itemx-cond'
+  ])
     assert.ok(all.includes(`${selector} {`), selector);
+  assert.equal(/^\.rarity-epic\s*\{/m.test(cardsCss), false, 'rarity tokens must be scoped');
+  assert.equal(/^\.body-dark\s*\{/m.test(classicCss), false, 'classic affinity classes must be scoped under .ixp-cfx');
 });

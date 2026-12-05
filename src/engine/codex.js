@@ -101,8 +101,10 @@ const costValue = (value, type = 'active', status = '') => {
   if (type === 'sealed' || status === 'sealed') return '봉인 상태 · 발동 불가';
   return explicitNoSkillValue(result) ? '별도 소모 없음' : '발동 자원 · 서사 기준';
 };
-const cooldownValue = (value, type = 'active', status = '') => {
+// `reader` is a value the reader typed: it is kept as written once it says something.
+const cooldownValue = (value, type = 'active', status = '', reader = false) => {
   const result = clean(value, 120);
+  if (reader && !emptySkillValue(result)) return result;
   if (emptySkillValue(result)) {
     if (type === 'passive') return '상시 적용';
     if (type === 'sealed' || status === 'sealed') return '봉인 해제 후 사용 가능';
@@ -122,12 +124,13 @@ const decodePayload = Core.decodePayload;
 
 function field(body, name) {
   const hit = String(body).match(new RegExp(`<${name}\\b[^>]*>([\\s\\S]*?)<\\/${name}\\s*>`, 'i'));
-  return hit ? clean(hit[1].replace(/<[^>]*>/g, ' '), name === 'description' ? 1200 : 800) : '';
+  // Entities decode like item fields do: `&amp;` is the reader's `&`.
+  return hit ? clean(Core.decodeEntities(hit[1].replace(/<[^>]*>/g, ' ')), name === 'description' ? 1200 : 800) : '';
 }
 function attrs(text) {
   const out = {};
   String(text || '').replace(/([A-Za-z_][\w-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g, (_, key, a, b, c) => {
-    out[key.toLowerCase()] = clean(a ?? b ?? c);
+    out[key.toLowerCase()] = clean(Core.decodeEntities(a ?? b ?? c ?? ''));
     return '';
   });
   return out;
@@ -406,7 +409,7 @@ function applyEvent(state, event) {
     }
     if (event.domain === 'skill') {
       next.cost = costValue(next.cost, next.type, next.status);
-      next.cooldown = cooldownValue(next.cooldown, next.type, next.status);
+      next.cooldown = cooldownValue(next.cooldown, next.type, next.status, reader && provided.has('cooldown'));
       next.glyph = Core.resolveSkillGlyph(next);
       const locked = skillLocks(prior?.locked);
       if (locked.length) {
@@ -512,7 +515,7 @@ function applyEvent(state, event) {
     if (!SKILL_TYPES.has(entity.type)) entity.type = 'active';
     if (!SKILL_STATUS.has(entity.status)) entity.status = entity.type === 'sealed' ? 'sealed' : 'learned';
     entity.cost = costValue(entity.cost, entity.type, entity.status);
-    entity.cooldown = cooldownValue(entity.cooldown, entity.type, entity.status);
+    entity.cooldown = cooldownValue(entity.cooldown, entity.type, entity.status, reader && 'cooldown' in fields);
     entity.glyph = Core.resolveSkillGlyph(entity);
     if (before) holdSkillLocks(entity, before, held);
     if (reader && Array.isArray(event.patch.lock)) {
@@ -871,6 +874,10 @@ function normalizeAssetName(value, stem = false) {
   result = result.replace(/\\/g, '/').replace(/\s+/g, ' ').trim().toLowerCase();
   return stem ? result.replace(/\.(?:png|jpe?g|webp|gif|avif)$/i, '') : result;
 }
+// Name words used to look assets up. Latin words need three letters; a
+// two-syllable Korean, Japanese or Chinese name (리나, 유키, 魔王) is a whole
+// name and must be found too.
+const indexableToken = (token) => token.length >= 3 || (token.length === 2 && /[^\x00-\x7f]/.test(token));
 function identityMatchesStem(identity, stem) {
   if (!identity || identity.length < 2 || !stem) return false;
   if (
@@ -880,7 +887,7 @@ function identityMatchesStem(identity, stem) {
     stem.startsWith(`${identity} `)
   )
     return true;
-  if (identity.length < 3) return false;
+  if (!indexableToken(identity) && identity.length < 3) return false;
   const idTokens = identity.split(ASSET_TOKEN_RE).filter((token) => token.length >= 2);
   if (!idTokens.length) return false;
   const stemTokens = stem.split(ASSET_TOKEN_RE).filter(Boolean);
@@ -951,7 +958,7 @@ function portraitAssetIndex(rows) {
     unique(byStem, stem, prep);
     const seenTok = new Set();
     for (const token of tokens) {
-      if (token.length < 3 || seenTok.has(token)) continue;
+      if (!indexableToken(token) || seenTok.has(token)) continue;
       seenTok.add(token);
       const list = byToken.get(token);
       if (list) list.push(prep);
@@ -988,7 +995,7 @@ function candidatePreps(index, identities) {
   for (const identity of identities) {
     add(index.byStem.get(identity));
     let pool = null;
-    for (const token of identity.split(ASSET_TOKEN_RE).filter((one) => one.length >= 3)) {
+    for (const token of identity.split(ASSET_TOKEN_RE).filter(indexableToken)) {
       const list = index.byToken.get(token);
       if (!list) {
         pool = [];
@@ -1129,10 +1136,15 @@ function activeModuleAssetCatalog(database, character, chat, max = ASSET_CATALOG
     if (moduleKey) seenModules.add(moduleKey);
     tuples.push(...(module.assets || []));
   }
-  const personaId = clean(chat?.bindedPersona || database?.selectedPersona, 160);
-  const persona = (database?.personas || []).find((one) =>
-    [one?.id, one?.chaId].some((value) => clean(value, 160) === personaId)
-  );
+  // A chat-bound persona is named by id. The global one is stock Risu's
+  // `selectedPersona`, an index into `personas` (an id string is also read).
+  const personas = database?.personas || [];
+  const byId = (wanted) =>
+    wanted ? personas.find((one) => [one?.id, one?.chaId].some((value) => clean(value, 160) === wanted)) : null;
+  const selected = database?.selectedPersona;
+  const persona =
+    byId(clean(chat?.bindedPersona, 160)) ||
+    (Number.isInteger(selected) ? personas[selected] : byId(clean(selected, 160)));
   if (persona?.embeddedModule?.assets) tuples.push(...persona.embeddedModule.assets);
   const catalog = assetCatalog({ additionalAssets: tuples }, max, false);
   portraitAssetIndex(catalog);
@@ -1167,7 +1179,9 @@ function anchor(state, narrative = '', max = 9000, options = {}) {
       );
   return lines.join('\n').slice(0, max);
 }
-function protocol(assetNames = [], options = {}) {
+// The portrait list follows the scene, so a request that keeps the rules in a
+// cacheable prefix sends this line with the per-turn state instead.
+function portraitAssetLine(assetNames = []) {
   const assets =
     assetNames
       .slice(0, PORTRAIT_PROTOCOL_MAX)
@@ -1175,6 +1189,10 @@ function protocol(assetNames = [], options = {}) {
       .filter(Boolean)
       .join(' ;; ')
       .slice(0, 12000) || 'NONE';
+  return `AVAILABLE PORTRAIT ASSET NAMES (exact match only): ${assets}`;
+}
+// `options.portraits === false` leaves the portrait line out (see portraitAssetLine).
+function protocol(assetNames = [], options = {}) {
   const enabled = new Set(options.enabledDomains || ['skill', 'monster']),
     sections = [
       '## ITEMX CODEX TRANSPORT',
@@ -1192,7 +1210,7 @@ function protocol(assetNames = [], options = {}) {
   if (enabled.has('monster'))
     sections.push(
       'Encounters: register only actual hostility/combat or an accepted duel/spar, not mentions, rumors, passive NPCs or unaccepted challenges; group unnamed mobs. <monsterExam><id>snake_case</id><name>...</name>...</monsterExam>; encode each supported field as <field>value</field> and omit unsupported optional ones: id, name, glyph (one fitting emoji for the creature, not a repeated default, never ❔), aliases (a ;; b), type, threat, relation (hostile|sparring|neutral|allied|unknown), status (active|ended|escaped|defeated|dead|unknown), portrait (exact asset name or NONE), weaknesses, resistances, moves, description, outcome (latest completed combat only: one or two sentences grounded in the narrative on who or what decided it and how; omit while unresolved or unsupported). Update: <monsterPatch><id>...</id> with <action>encounter|end|escape|defeat|kill|ally</action> or <op>merge|remove|restore</op>, plus changed fields only, and <outcome>...</outcome> only when the narrative establishes it</monsterPatch>. Register a new combat with status active right after the paragraph where it begins, never already resolved; if it ends in the same response, also emit a monsterPatch with its result action right after the paragraph where it ends. Keep the previous outcome when a new encounter begins; replace it only when a later combat is conclusively resolved. Never invent a victor, finishing move, wound, capture or death. portrait: if this scene used a character asset tag (<img="name">, <eomg="name">, {{asset::name}}), copy its exact asset name, else prefer a listed default/standing portrait.',
-      `AVAILABLE PORTRAIT ASSET NAMES (exact match only): ${assets}`
+      ...(options.portraits === false ? [] : [portraitAssetLine(assetNames)])
     );
   sections.push('Reuse ids; close all tags; separate events in narrative order.');
   return sections.join('\n');
@@ -1220,6 +1238,7 @@ export {
   extractResponse,
   requestView,
   normalizeAssetName,
+  indexableToken,
   mentionedAssetNames,
   portraitAssetIndex,
   assetLookup,
@@ -1228,5 +1247,6 @@ export {
   assetCatalog,
   activeModuleAssetCatalog,
   anchor,
+  portraitAssetLine,
   protocol
 };

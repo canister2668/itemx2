@@ -13,11 +13,12 @@ import { createLru } from '../lru.js';
 import { inlinePortraitImages } from '../portraits.js';
 import { codexInlineEventHtml } from '../render/codex-cards.js';
 import { activeContextKey, currentLatestKeys } from '../session.js';
-import { CARD_FX_MODES, FX_MODES, SKIN_MODES } from '../settings.js';
+import { CARD_FX_MODES, FONT_SCALES, FX_MODES, SKIN_MODES } from '../settings.js';
 import { ANCHOR_RE, anchorKeys, hasAnchor, messageKeys, stripTransport } from '../store/anchors.js';
 import { hasRawTransport } from '../transport.js';
 import { findAppraisalLines } from './appraisal-line.js';
-import { BODY_CLASS, ITEMX_CHIP_STYLE, SKIN_NAMES, mainDoc, mainStyleInstalled } from './style.js';
+import { BODY_CLASS, ITEMX_CHIP_STYLE, SKIN_NAMES, mainDoc, mainStyleInstalled, syncClassicStyle } from './style.js';
+import { uiState } from './view-state.js';
 
 const bursts = new Map();
 const burstSeen = new Set();
@@ -30,6 +31,7 @@ let bodyFxSawScroll = false;
 let fxMotion = 'full';
 let visualEffectsEnabled = true;
 let visualSkin = 'dark';
+let visualFontScale = 'small';
 let cardFx = 'prism';
 let cardOpenLatest = false;
 
@@ -37,15 +39,26 @@ export const effectsMotion = () => fxMotion;
 export const effectsSkin = () => visualSkin;
 export const effectsEnabled = () => visualEffectsEnabled;
 export const effectsPack = () => cardFx;
+export const effectsFontScale = () => visualFontScale;
 
 // Settings of the active bot decide the effect level and skin of chat cards.
 export function applyVisualSettings(settings, patch = null) {
+  const prevFx = visualEffectsEnabled;
+  const prevSkin = visualSkin;
+  const prevFont = visualFontScale;
+  const prevPack = cardFx;
   fxMotion = FX_MODES.includes(settings.effectsLevel) ? settings.effectsLevel : 'full';
   visualEffectsEnabled = fxMotion !== 'off';
   visualSkin = SKIN_MODES.includes(settings.skin) ? settings.skin : 'dark';
+  visualFontScale = FONT_SCALES.includes(settings.fontScale) ? settings.fontScale : 'small';
   cardFx = CARD_FX_MODES.includes(settings.cardFx) ? settings.cardFx : 'prism';
   cardOpenLatest = settings.cardOpenLatest === true;
   if (patch && ['effectsLevel', 'cardFx', 'cardOpenLatest'].some((key) => key in patch)) markerHtmlCache.clear();
+  if (cardFx !== prevPack) void syncClassicStyle(cardFx === 'classic');
+  if (!patch && (prevFx !== visualEffectsEnabled || prevSkin !== visualSkin || prevFont !== visualFontScale)) {
+    markerHtmlCache.clear();
+    void syncMainEffectsState();
+  }
 }
 
 // Armed or committed bursts not yet played.
@@ -340,9 +353,7 @@ export function outputWindowChanged(active) {
   if (isUnloading() && active) return;
   if (bodyFxClassOwner) {
     const owner = bodyFxClassOwner;
-    void (
-      active ? owner.addClass(BODY_CLASS.streaming) : owner.removeClass(BODY_CLASS.streaming)
-    ).catch(() => {});
+    void (active ? owner.addClass(BODY_CLASS.streaming) : owner.removeClass(BODY_CLASS.streaming)).catch(() => {});
   }
   if (!active) void emit('output-idle');
 }
@@ -451,19 +462,47 @@ export async function installBodyEffectGovernor() {
   }
 }
 
-// Effect level and skin classes on the host body, where the chat cards live.
+// Effect level, skin and font classes on both the host body (chat cards) and
+// the open drawer / iframe fallback so live setting switches update both at once.
 export async function syncMainEffectsState() {
-  const root = mainDoc();
-  if (!root) return;
   try {
-    const body = await root.querySelector('body');
-    if (!body) return;
-    if (visualEffectsEnabled) await body.removeClass(BODY_CLASS.effectsOff);
-    else await body.addClass(BODY_CLASS.effectsOff);
-    for (const name of SKIN_NAMES) {
-      if (visualSkin === name) await body.addClass(BODY_CLASS.skin(name));
-      else await body.removeClass(BODY_CLASS.skin(name));
+    if (uiState.panelOpen && typeof document !== 'undefined') {
+      const frameRoot = document.querySelector('#itemx2-root');
+      if (frameRoot) {
+        frameRoot.classList.toggle('itemx2-effects-off', !visualEffectsEnabled);
+        for (const name of SKIN_NAMES) frameRoot.classList.toggle(`itemx2-skin-${name}`, visualSkin === name);
+        for (const scale of FONT_SCALES) frameRoot.classList.toggle(`itemx2-font-${scale}`, visualFontScale === scale);
+      }
     }
+    const drawer = uiState.rootDrawer;
+    if (drawer) {
+      if (visualEffectsEnabled) await drawer.removeClass('x-risu-itemx2-effects-off');
+      else await drawer.addClass('x-risu-itemx2-effects-off');
+      for (const name of SKIN_NAMES) {
+        if (visualSkin === name) await drawer.addClass(`x-risu-itemx2-skin-${name}`);
+        else await drawer.removeClass(`x-risu-itemx2-skin-${name}`);
+      }
+      for (const scale of FONT_SCALES) {
+        if (visualFontScale === scale) await drawer.addClass(`x-risu-itemx2-font-${scale}`);
+        else await drawer.removeClass(`x-risu-itemx2-font-${scale}`);
+      }
+    }
+    const root = mainDoc();
+    if (!root) return;
+    const body = await root.querySelector('body');
+    if (body) {
+      if (visualEffectsEnabled) await body.removeClass(BODY_CLASS.effectsOff);
+      else await body.addClass(BODY_CLASS.effectsOff);
+      for (const name of SKIN_NAMES) {
+        if (visualSkin === name) await body.addClass(BODY_CLASS.skin(name));
+        else await body.removeClass(BODY_CLASS.skin(name));
+      }
+      for (const scale of FONT_SCALES) {
+        if (visualFontScale === scale && scale !== 'small') await body.addClass(BODY_CLASS.font(scale));
+        else await body.removeClass(BODY_CLASS.font(scale));
+      }
+    }
+    await syncClassicStyle(cardFx === 'classic');
   } catch (error) {
     debugRecord('effect setting sync', error?.message || String(error));
   }

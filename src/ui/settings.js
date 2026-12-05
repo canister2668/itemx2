@@ -32,9 +32,12 @@ import {
   SKIN_MODES,
   badgePositionSetting,
   cachedSettings,
+  changeDisplaySettings,
   changeSettings,
+  hasDisplayOverride,
   isEnabled,
   setBadgePosition,
+  setDisplayOverride,
   settingsFor
 } from '../settings.js';
 import { setStatus, status } from '../status.js';
@@ -55,12 +58,14 @@ import {
   patchDebugPanel,
   patchRootHeader,
   queryMainClass,
+  reopenDrawerAfterModal,
   settingsLoaded,
   showRootFeedback,
   updateRootLoading
 } from './panel.js';
+import { effectsSkin } from './presentation.js';
 import { CARD_FX_THUMBS } from './card-thumbs.js';
-import { BADGE_POSITIONS, SKIN_LABELS, installMainStyle, mainDoc } from './style.js';
+import { BADGE_POSITIONS, SKIN_LABELS, installMainStyle, mainDoc, modalThemeCss } from './style.js';
 import { uiState } from './view-state.js';
 
 export async function syncUpdateIndicator() {
@@ -184,8 +189,7 @@ export async function openBackupPanel() {
   // Reopening reuses its sheet instead of stacking another copy in the head.
   const style = document.getElementById('itemx-backup-style') || document.createElement('style');
   style.id = 'itemx-backup-style';
-  style.textContent =
-    'body{margin:0;background:#0c121c;color:#e4eaf4;font:15px/1.6 system-ui}#itemx-backup{max-width:680px;margin:auto;padding:20px;box-sizing:border-box}#itemx-backup header{display:flex;align-items:center;justify-content:space-between;gap:12px}#itemx-backup section{padding:16px;margin:16px 0;border:1px solid #33435d;border-radius:12px}#itemx-backup button,#itemx-backup a{display:inline-block;padding:10px;margin:4px;border:1px solid #536884;border-radius:8px;background:#1a2940;color:#eef3fc;font:inherit;cursor:pointer}#itemx-backup [hidden]{display:none}#itemx-backup button:disabled{opacity:.45;cursor:default}#itemx-backup textarea{display:block;box-sizing:border-box;width:100%;min-height:105px;margin:12px 0;padding:10px;background:#090e17;color:#d9e6fc;border:1px solid #40516c;border-radius:8px}#itemx-backup input,#itemx-backup select{max-width:100%}#itemx-backup select{padding:8px;background:#1a2940;color:#eef3fc;border:1px solid #536884;border-radius:8px}#itemx-backup p{overflow-wrap:anywhere}#ix-status{padding:10px;background:#142137}';
+  style.textContent = `${modalThemeCss(effectsSkin())}\nbody{margin:0;background:var(--ixm-bg);color:var(--ixm-fg);font:15px/1.6 system-ui}#itemx-backup{max-width:680px;margin:auto;padding:20px;box-sizing:border-box}#itemx-backup header{display:flex;align-items:center;justify-content:space-between;gap:12px}#itemx-backup section{padding:16px;margin:16px 0;border:1px solid var(--ixm-line);border-radius:12px;background:var(--ixm-card)}#itemx-backup button,#itemx-backup a{display:inline-block;min-height:44px;padding:10px 12px;margin:4px;border:1px solid var(--ixm-btn-line);border-radius:8px;background:var(--ixm-btn);color:var(--ixm-btn-fg);font:inherit;cursor:pointer;box-sizing:border-box}#itemx-backup [hidden]{display:none}#itemx-backup button:disabled{opacity:.45;cursor:default}#itemx-backup textarea{display:block;box-sizing:border-box;width:100%;min-height:105px;margin:12px 0;padding:10px;background:var(--ixm-input);color:var(--ixm-fg);border:1px solid var(--ixm-input-line);border-radius:8px;font:inherit}#itemx-backup input,#itemx-backup select{max-width:100%}#itemx-backup select{padding:8px;background:var(--ixm-btn);color:var(--ixm-btn-fg);border:1px solid var(--ixm-btn-line);border-radius:8px}#itemx-backup p{overflow-wrap:anywhere}#ix-status{padding:10px;border-radius:8px;background:var(--ixm-status);color:var(--ixm-fg)}`;
   if (!style.isConnected) document.head.appendChild(style);
   const get = (id) => document.getElementById(id);
   get('ix-target').textContent = t(
@@ -216,18 +220,22 @@ export async function openBackupPanel() {
     get('ix-import').disabled = true;
     get('ix-preview-text').textContent = '';
   };
-  get('ix-close').onclick = entry(
-    'ui-action',
-    () =>
-      run(async () => {
-        if (url) URL.revokeObjectURL(url);
-        style.remove();
-        uiState.backupOpen = false;
-        await host().hideContainer();
-        await openRootInventory({ open: true, tab: 'settings' });
-      }),
-    true
-  );
+  const closeBackup = () =>
+    run(async () => {
+      document.removeEventListener('keydown', onKeyDown);
+      if (url) URL.revokeObjectURL(url);
+      style.remove();
+      uiState.backupOpen = false;
+      await reopenDrawerAfterModal('settings');
+    });
+  const onKeyDown = (event) => {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      void closeBackup();
+    }
+  };
+  document.addEventListener('keydown', onKeyDown);
+  get('ix-close').onclick = entry('ui-action', closeBackup, true);
   get('ix-export').onclick = entry(
     'ui-action',
     () =>
@@ -309,6 +317,7 @@ export async function openBackupPanel() {
   try {
     await host().showContainer('fullscreen');
   } catch (error) {
+    document.removeEventListener('keydown', onKeyDown);
     uiState.backupOpen = false;
     style.remove();
     throw error;
@@ -434,13 +443,14 @@ export function settingsPanelHtml(loaded, skin, parts) {
           : t('ui-settings.118'),
       ` itemx2-root-setting-button-primary${workQueue.isActive('connect') ? ' itemx2-root-setting-button-busy' : ''}`
     )
-  ).replace('</small>', `</small><span class="itemx2-status-row">${parts.chips}</span>`);
+  );
   const auxStatus = setCard(
     t('ui-settings.077'),
     Core.esc(auxStatusText()),
-    `<button class="itemx2-root-setting-button${skin.hook('aux-run')}" type="button"${skin.data('aux-run')}>${auxRunning() ? t('ui-settings.aux-cancel') : t('ui-settings.075')}</button>`,
+    `<button class="itemx2-root-setting-button${skin.hook('aux-run')}${auxRunning() ? ' itemx2-setting-danger' : ''}" type="button"${skin.data('aux-run')}>${auxRunning() ? t('ui-settings.aux-cancel') : t('ui-settings.075')}</button>`,
     ' class="itemx2-aux-setting-status"'
   );
+  const displayOverrideOn = Boolean(loaded.displayOverride ?? hasDisplayOverride(loaded.character));
   const group = (label) => `<h4 class="itemx2-set-group">${label}</h4>`;
   // Four sections, one visible at a time: the full list ran to nearly six phone
   // screens. The radios switch them in CSS; the click router only remembers the
@@ -463,6 +473,10 @@ export function settingsPanelHtml(loaded, skin, parts) {
       `<span class="itemx2-manager-actions">${setSwitch(skin, 'lorebook-toggle', loaded.lorebookEncounterEnabled)}${setButton(skin, 'lorebook-scan', t('ui-settings.089'))}</span>`
     )}${setCard(t('ui-settings.093'), t('ui-settings.092'), setSwitch(skin, 'module-assets', loaded.moduleAssetsEnabled))}`,
     screen: `${setCard(
+      t('ui-settings.display-override-title'),
+      displayOverrideOn ? t('ui-settings.display-override-bot') : t('ui-settings.display-override-global'),
+      setSwitch(skin, 'display-override', displayOverrideOn)
+    )}${setCard(
       t('ui-settings.095'),
       t('ui-settings.094'),
       setSegment(
@@ -528,7 +542,7 @@ export function authorNotePreview(note) {
 
 function authorNoteCard(loaded, skin) {
   const note = loaded.authorNote || '';
-  return `<section class="itemx2-root-setting-card itemx2-author-note-card"><span><strong>${t('ui-settings.author-note-title')}${note ? ` <em class="itemx2-status-chip itemx2-status-chip-warn">${t('ui-settings.author-note-on')}</em>` : ''}</strong><small>${t('ui-settings.author-note-note')}</small><small class="itemx2-author-note-preview">${authorNotePreview(note)}</small></span>${setButton(skin, 'author-note', note ? t('ui-settings.author-note-edit') : t('ui-settings.author-note-write'))}</section>`;
+  return `<section class="itemx2-root-setting-card itemx2-author-note-card"><span><strong>${t('ui-settings.author-note-title')}${note ? ` <em class="itemx2-status-chip itemx2-status-chip-warn">${t('ui-settings.author-note-on')}</em>` : ''}</strong><small>${t('ui-settings.author-note-note')}</small></span>${setButton(skin, 'author-note', note ? t('ui-settings.author-note-edit') : t('ui-settings.author-note-write'))}<small class="itemx2-author-note-preview">${authorNotePreview(note)}</small></section>`;
 }
 
 export function settingsDomainControls(loaded, skin) {
@@ -665,7 +679,11 @@ export function rootSettingActions() {
           for (const [other] of BADGE_POSITIONS) await uiState.rootDrawer.removeClass(`x-risu-itemx2-pos-${other}`);
           await uiState.rootDrawer.addClass(`x-risu-itemx2-pos-${key}`);
         }
-        await installMainStyle();
+        const hint = await queryMainClass('itemx2-position-hint');
+        if (hint) {
+          const bold = await hint.querySelector('b');
+          if (bold) await bold.setTextContent(label);
+        }
         for (const [other] of BADGE_POSITIONS) {
           const button = await queryMainClass(`itemx2-position-${other}`);
           if (!button) continue;
@@ -768,7 +786,7 @@ export function rootSettingActions() {
         'fx',
         FX_MODES,
         async (loaded, value) => {
-          await changeSettings(loaded.character, { effectsLevel: value });
+          await changeDisplaySettings(loaded.character, { effectsLevel: value });
           loaded.effectsLevel = value;
           setStatus(t('ui-settings.fx-status', FX_LABELS[value]));
         }
@@ -777,7 +795,7 @@ export function rootSettingActions() {
         'cardfx',
         CARD_FX_MODES,
         async (loaded, value) => {
-          await changeSettings(loaded.character, { cardFx: value });
+          await changeDisplaySettings(loaded.character, { cardFx: value });
           loaded.cardFx = value;
           setStatus(t('ui-settings.card-fx-status', CARD_FX_LABELS[value]));
         }
@@ -786,7 +804,7 @@ export function rootSettingActions() {
         'money',
         CURRENCY_DISPLAY_MODES,
         async (loaded, value) => {
-          await changeSettings(loaded.character, { currencyDisplay: value });
+          await changeDisplaySettings(loaded.character, { currencyDisplay: value });
           loaded.currencyDisplay = value;
           setStatus(t('ui-settings.money-status', MONEY_LABELS[value]));
         }
@@ -795,7 +813,7 @@ export function rootSettingActions() {
         'skin',
         SKIN_MODES,
         async (loaded, value) => {
-          await changeSettings(loaded.character, { skin: value });
+          await changeDisplaySettings(loaded.character, { skin: value });
           loaded.skin = value;
           setStatus(t('ui-settings.038', SKIN_LABELS[value]));
         }
@@ -832,10 +850,25 @@ export function rootSettingActions() {
         const loaded = await cachedOrRebuildCurrent();
         if (!loaded) return;
         const value = !(cachedSettings(loaded.character) || (await settingsFor(loaded.character))).cardOpenLatest;
-        await changeSettings(loaded.character, { cardOpenLatest: value });
+        await changeDisplaySettings(loaded.character, { cardOpenLatest: value });
         loaded.cardOpenLatest = value;
         setStatus(t('ui-settings.card-open-status', value ? 'ON' : 'OFF'));
         await updateRootSwitch('.x-risu-itemx2-setting-card-open-latest', value);
+      }
+    },
+    {
+      hook: 'itemx2-setting-display-override',
+      run: async () => {
+        const loaded = await cachedOrRebuildCurrent();
+        if (!loaded) return;
+        const next = !hasDisplayOverride(loaded.character);
+        const updated = await setDisplayOverride(loaded.character, next);
+        Object.assign(loaded, updated);
+        loaded.displayOverride = next;
+        setStatus(
+          next ? t('ui-settings.display-override-status-bot') : t('ui-settings.display-override-status-global')
+        );
+        await openRootInventory({ open: true, tab: 'settings', loaded });
       }
     },
     {
@@ -865,6 +898,7 @@ export function rootSettingActions() {
           rows: 9,
           submitLabel: t('ui-settings.author-note-save'),
           clearLabel: t('ui-settings.author-note-clear'),
+          warnUnsaved: true,
           tab: 'settings',
           onSubmit: async (text) => {
             const saved = await changeSettings(loaded.character, { authorNote: text });
@@ -918,7 +952,7 @@ export function rootSettingActions() {
       run: async () => {
         const loaded = await cachedOrRebuildCurrent();
         if (!loaded) return;
-        await changeSettings(loaded.character, { fontScale: value });
+        await changeDisplaySettings(loaded.character, { fontScale: value });
         loaded.fontScale = value;
         setStatus(t('ui-settings.028', label));
         for (const scale of ['small', 'medium', 'large']) {

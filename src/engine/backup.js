@@ -10,7 +10,8 @@ const fields = {
   // Derived from the item schema in core.js. A field added there is carried by
   // backups automatically instead of being silently dropped from every export.
   // `locked` is reader state (which fields were hand-edited), never a model transport field.
-  item: [...Core.BACKUP_FIELDS, 'locked'].join(' '),
+  // `removedReason` says why a removed item left (consumed, sold, manual).
+  item: [...Core.BACKUP_FIELDS, 'locked', 'removedReason'].join(' '),
   skill:
     'id name glyph rank school type status level mastery cost cooldown target affinity description effects growth _inferred _placeholder locked',
   monster:
@@ -21,7 +22,7 @@ const arrays = new Set(
 );
 const numbers = new Set('count level mastery encounterCount outcomeEncounter'.split(' '));
 const booleans = new Set(['pin', 'active', 'currency']);
-const nullable = new Set('level mastery slot affinity affinity2 condition'.split(' '));
+const nullable = new Set('level mastery slot affinity affinity2 condition removedReason'.split(' '));
 const bad = () => {
   throw new Error(t('backup.001'));
 };

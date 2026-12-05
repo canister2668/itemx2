@@ -53,12 +53,15 @@ import {
   hasRawTransport,
   itemxDisabled,
   protocolForSettings,
+  protocolParts,
   requestSafeText
 } from './transport.js';
 
 export function mainRequestType(type) {
   return !/(translate|emotion|memory|otherax|aux|submodel|image|tts)/i.test(String(type || ''));
 }
+
+export const PROTOCOL_NAME = 'ITEMX_2_PROTOCOL';
 
 export function requestEndsWithModelTurn(messages) {
   if (!Array.isArray(messages) || !messages.length) return false;
@@ -74,12 +77,13 @@ export function requestEndsWithModelTurn(messages) {
 
 // `head` puts the protocol before the whole prompt, as before 2.6.8. Its
 // inventory snapshot changes every turn, so a head block breaks the provider
-// prompt cache for everything after it. `tail` (default) puts it right before
-// the latest user turn: the history prefix stays byte-identical between turns
-// and remains cacheable, while post-history instructions and the user turn
-// keep their places at the end.
+// prompt cache for everything after it. `tail` puts a block right before the
+// latest user turn: the history prefix stays byte-identical between turns and
+// remains cacheable, while post-history instructions and the user turn keep
+// their places at the end. The default layout (injectSplitProtocol) uses it
+// for the per-turn state only.
 export function injectRequestProtocol(messages, instruction, position = 'tail') {
-  const protocol = { role: 'system', content: instruction, name: 'ITEMX_2_PROTOCOL' };
+  const protocol = { role: 'system', content: instruction, name: PROTOCOL_NAME };
   // Risu's Google formatter converts a non-leading system turn following a
   // model turn into a user turn. This preserves continuation semantics while
   // satisfying Gemini's requirement that requests never end with model.
@@ -89,6 +93,21 @@ export function injectRequestProtocol(messages, instruction, position = 'tail') 
   while (index >= 0 && !/^(?:user|human)$/i.test(String(messages[index]?.role || ''))) index -= 1;
   if (index < 0) return [...messages, protocol];
   return [...messages.slice(0, index), protocol, ...messages.slice(index)];
+}
+
+// The default request layout. The rules depend only on the bot's settings and
+// go first, so they join the provider's cached prefix instead of being billed
+// in full every turn; the per-turn state (inventory, active context, the
+// scene's portrait list) goes right before the latest user turn as in `tail`.
+// A continuation (the request ends on a model turn) takes the state block at
+// the end, as injectRequestProtocol does. The rules follow a leading system
+// message instead of displacing it: Risu's Google formatter makes only the
+// first message the system instruction.
+export function injectSplitProtocol(messages, rules, state) {
+  const placed = state ? injectRequestProtocol(messages, state, 'tail') : [...messages];
+  if (!rules) return placed;
+  const at = placed[0]?.role === 'system' && placed[0]?.name !== PROTOCOL_NAME ? 1 : 0;
+  return [...placed.slice(0, at), { role: 'system', content: rules, name: PROTOCOL_NAME }, ...placed.slice(at)];
 }
 
 // Seed of the anchor keys of the response being generated in `loaded`'s chat:
@@ -429,9 +448,14 @@ export const beforeRequest = async (messages, type) => {
   // With ITEMX off for the bot only its own anchors leave the request: a
   // status line such as `[아이템: …]` is the bot's text, not transport.
   const clean = disabled ? requestText : requestSafeText;
-  const safeMessages = (messages || []).map((message) =>
-    typeof message?.content === 'string' ? { ...message, content: clean(message.content) } : message
-  );
+  // Stock Risu runs every beforeRequest replacer again on its own retry loop,
+  // over the array the previous pass returned: drop our earlier protocol turn
+  // so a retried request carries it once.
+  const safeMessages = (messages || [])
+    .filter((message) => message?.name !== PROTOCOL_NAME)
+    .map((message) =>
+      typeof message?.content === 'string' ? { ...message, content: clean(message.content) } : message
+    );
   if (!main) return safeMessages;
   if (failure) {
     fail('beforeRequest', failure);
@@ -450,14 +474,30 @@ export const beforeRequest = async (messages, type) => {
     const moduleAssets = settings.encountersEnabled
       ? await modulePortraitAssets(settings, loaded.character, loaded.chat)
       : [];
-    const instruction = `${protocolForSettings(settings, loaded.character, moduleAssets, { narrative: recent, entities: encounterEntities(loaded.codexSnapshot) })}${settings.itemsEnabled ? `\n\n${Core.anchor(EntityHistory.requestSnapshot(loaded, recent))}` : ''}${domains.length ? `\n\n${Codex.anchor(loaded.codexSnapshot, recent, 9000, { enabledDomains: domains })}` : ''}`;
+    const protocolOptions = { narrative: recent, entities: encounterEntities(loaded.codexSnapshot) };
+    const anchors = [
+      settings.itemsEnabled ? Core.anchor(EntityHistory.requestSnapshot(loaded, recent)) : '',
+      domains.length ? Codex.anchor(loaded.codexSnapshot, recent, 9000, { enabledDomains: domains }) : ''
+    ].filter(Boolean);
     debugRecord('beforeRequest', {
       items: settings.itemsEnabled,
       skills: settings.skillsEnabled,
       encounters: settings.encountersEnabled,
       messages: safeMessages.length
     });
-    return injectRequestProtocol(safeMessages, instruction, settings.protocolPosition);
+    if (settings.protocolPosition === 'head') {
+      const whole = protocolForSettings(settings, loaded.character, moduleAssets, protocolOptions);
+      return injectRequestProtocol(safeMessages, [whole, ...anchors].join('\n\n'), 'head');
+    }
+    const parts = protocolParts(settings, loaded.character, moduleAssets, protocolOptions);
+    const state = [
+      '[ITEMX · CURRENT STATE] Follow the ITEMX transport rules given at the start of this request.',
+      parts.portraits,
+      ...anchors
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+    return injectSplitProtocol(safeMessages, parts.rules, state);
   } catch (error) {
     fail('beforeRequest', error);
     return safeMessages;

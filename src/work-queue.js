@@ -99,7 +99,10 @@ function create({ clock = () => Date.now() } = {}) {
     return result;
   }
   function cancel(predicate = () => true, includeActive = true) {
-    const running = (job) => active[job.lane] === job;
+    // A job waiting on the model has given up its lane but still counts as
+    // running for a cancel that spares active jobs: cancelling it would throw
+    // away a reply that was already paid for.
+    const running = (job) => active[job.lane] === job || (!includeActive && job.phase === 'external');
     for (const job of jobs)
       if ((includeActive || !running(job)) && predicate(job.intent)) {
         job.cancelled = true;

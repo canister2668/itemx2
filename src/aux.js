@@ -149,6 +149,13 @@ export async function runAuxModel(prompt, label = t('aux.041')) {
     const result = await workQueue.external(() => Promise.race([request, timeout, cancellation]).finally(release));
     const providerError = auxiliaryProviderError(result);
     if (providerError) throw providerError;
+    // Stock Risu answers a failed request (429, 5xx, network) with
+    // `{ type: 'fail', result: <error text> }` instead of throwing. Its text is
+    // an error message, never a reply to parse.
+    if (result && typeof result === 'object' && result.type === 'fail')
+      throw Object.assign(new Error(String(result.result || 'request failed').slice(0, 160)), {
+        code: 'AUX_REQUEST_FAILED'
+      });
     workQueue.forget('aux-provider');
     last = { state: 'done', label: t('aux.038'), at: Date.now(), events: null };
     return result;
@@ -438,11 +445,11 @@ export function itemEventState(reg, event) {
 // evidence), so this is a keyword screen per enabled domain: deliberately
 // broad, because a miss costs a lost event and a false hit one model call.
 const ITEM_CUE_RE =
-  /얻|획득|습득|입수|주웠|주워|줍|받았|받아|건네|구매|구입|샀|팔았|판매|지불|지급|보상|전리품|드롭|장착|착용|장비|해제|벗었|부서|부쉈|파괴|깨졌|잃|분실|도난|소모|사용했|마셨|먹었|제작|강화|수리|감정|골드|금화|은화|동화|코인|아이템|인벤토리|소지품|배낭|가방|\b(?:obtain|acquir|receiv|pick(?:s|ed)? up|loot|found|bought|buy|purchas|sold|sell|paid|pay|reward|equip|unequip|wield|wear|wore|broke|broken|shatter|destroy|lost|lose|stolen|consum|drank|drink|ate|craft|forg|repair|apprais|gold|silver|coins?|inventory|items?|potion|weapon|armor)/i;
+  /얻|획득|습득|입수|주웠|주워|줍|받았|받아(?!들)|건네(?:주|줬|준|받|었|며|자|고)|구매|구입|샀|팔았|판매|지불|지급|보상|전리품|드롭|장착|착용|장비|해제|벗었|부서|부쉈|파괴|깨졌|잃|분실|도난|소모|사용했|마셨|먹었|제작|강화|수리|감정|골드|금화|은화|동화|코인|아이템|인벤토리|소지품|배낭|가방|\b(?:obtain|acquir|receiv|pick(?:s|ed)? up|loot|found|bought|buy|purchas|sold|sell|paid|pay|reward|equip|unequip|wield|wear|wore|broke|broken|shatter|destroy|lost|lose|stolen|consum|drank|drink|ate|craft|forg|repair|apprais|gold|silver|coins?|inventory|items?|potion|weapon|armor)/i;
 const SKILL_CUE_RE =
   /스킬|기술|마법|주문|능력|권능|이능|비기|오의|배웠|배워|익혔|익혀|터득|각성|숙련|봉인|해금|계약|\b(?:skill|spell|abilit|technique|magic|learn|master|unlock|awaken|seal|contract)/i;
 const ENCOUNTER_CUE_RE =
-  /전투|교전|습격|기습|덮쳐|덮쳤|공격|반격|몬스터|마물|괴물|마수|적이|적을|적의|적들|쓰러뜨|쓰러졌|처치|격파|토벌|물리쳤|도망|도주|대련|결투|보스|\b(?:combat|battle|fight|fought|attack|ambush|enem|monster|beast|defeat|slain|slay|kill|flee|fled|spar|duel|boss)/i;
+  /전투|교전|습격|기습|덮쳐|덮쳤|공격|반격|몬스터|마물|괴물|마수|(?<![가-힣])적(?:이|을|의|들|과|에게)|쓰러뜨|쓰러졌|처치|격파|토벌|물리쳤|도망|도주|대련|결투|보스|\b(?:combat|battle|fight|fought|attack|ambush|enem|monster|beast|defeat|slain|slay|kill|flee|fled|spar|duel|boss)/i;
 export function recoveryCue(narrative, settings) {
   const text = String(narrative || '');
   return Boolean(
@@ -506,7 +513,7 @@ export async function recoverAuxiliaryOutputNow({ messageIndex = null, force = f
   // a body-derived key would invalidate itself.
   const chatId = messages[index]?.chatId || `idx-${index}`;
   const guardKey = `${settings.auxOutput}:${Number(settings.itemsEnabled)}${Number(settings.skillsEnabled)}${Number(settings.encountersEnabled)}:q${Quality.REVISION}:p${ITEMX_AUX_PROMPT_REVISION}`;
-  if (!force && guardSettled(auxGuard(doc, chatId), guardKey)) return skip('guarded');
+  if (!force && guardSettled(auxGuard(doc, chatId), guardKey, sourceHash)) return skip('guarded');
   if (typeof host().runLLMModel !== 'function') return skip('no-model');
 
   let called = false;
@@ -516,7 +523,7 @@ export async function recoverAuxiliaryOutputNow({ messageIndex = null, force = f
       return { status: 'conflict', events: [], called };
     if (!force && !automaticAuxReady(current, index, messageData(current.message[index]))) return skip('not-ready');
     const loaded = project({ ...ctx, chat: current });
-    if (!force && guardSettled(auxGuard(loaded.doc, chatId), guardKey)) return skip('guarded');
+    if (!force && guardSettled(auxGuard(loaded.doc, chatId), guardKey, sourceHash)) return skip('guarded');
     const snapshot = loaded.snapshot;
     const codexSnapshot = loaded.codexSnapshot;
     // Events this message already carries, which the model must not repeat.
@@ -711,7 +718,7 @@ export async function recoverAuxiliaryOutputNow({ messageIndex = null, force = f
     const allErrors = [...parsed.errors, ...codexParsed.errors];
     if (!valid.length && allErrors.length) throw new Error(t('aux.032', allErrors[0]));
 
-    const guard = { k: guardKey, q: Quality.REVISION };
+    const guard = { k: guardKey, q: Quality.REVISION, h: sourceHash };
     // Transport markers of the valid events, anchored into the message below.
     const reg = Core.clone(snapshot.registry);
     const markers = validItems.map((event) => {
@@ -814,6 +821,7 @@ export async function recoverAuxiliaryOutputNow({ messageIndex = null, force = f
       await recordGuard(ctx, index, sourceHash, chatId, {
         k: guardKey,
         q: Quality.REVISION,
+        h: sourceHash,
         state: 'cancelled',
         events: 0
       });
@@ -836,8 +844,13 @@ export async function recoverAuxiliaryOutputNow({ messageIndex = null, force = f
 }
 
 // A guard settles its message unless it records failures below the limit.
-function guardSettled(guard, key) {
+// A message that settled with nothing found is opened again once its text
+// changes (Continue, an edit): the added narrative was never read. A message
+// with committed events stays settled, so a rerun cannot duplicate them.
+const REOPENABLE = new Set(['none', 'rejected', 'cancelled']);
+function guardSettled(guard, key, hash = '') {
   if (guard?.k !== key) return false;
+  if (hash && guard.h && guard.h !== hash && REOPENABLE.has(guard.state)) return false;
   return guard.state !== 'failed' || (guard.attempts || 0) >= ITEMX_AUX_AUTO_ATTEMPTS;
 }
 

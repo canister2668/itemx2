@@ -34,7 +34,8 @@ import {
   skillEmoji,
   skillFxClasses,
   skillStatusLabel,
-  skillTypeLabel
+  skillTypeLabel,
+  threatDisplay
 } from '../render/codex-cards.js';
 import {
   activeContextKey,
@@ -46,10 +47,18 @@ import {
   setActiveContextKey,
   setLatestKeys
 } from '../session.js';
-import { CURRENCY_DISPLAY_MODES, FONT_SCALES, badgePositionSetting, isEnabled, settingsFor } from '../settings.js';
+import {
+  CURRENCY_DISPLAY_MODES,
+  FONT_SCALES,
+  badgePositionSetting,
+  hasDisplayOverride,
+  isEnabled,
+  settingsFor
+} from '../settings.js';
 import { setStatus, status } from '../status.js';
 import { auxWorkingLabel, connectionSummary } from './controls.js';
 import {
+  applyVisualSettings,
   clearEventBursts,
   clearMarkerHtmlCache,
   effectsMotion,
@@ -57,7 +66,8 @@ import {
   flushEventBursts,
   forgetBodyEffectOwner,
   installBodyEffectGovernor,
-  resetScrollEffects
+  resetScrollEffects,
+  syncMainEffectsState
 } from './presentation.js';
 import {
   SETTINGS_SKINS,
@@ -72,7 +82,14 @@ import {
   settingsStorageParts,
   syncPowerUi
 } from './settings.js';
-import { SKIN_NAMES, ensureMainStyleAttached, fallbackDocumentHead, installMainStyle, mainDoc } from './style.js';
+import {
+  BODY_CLASS,
+  SKIN_NAMES,
+  ensureMainStyleAttached,
+  fallbackDocumentHead,
+  installMainStyle,
+  mainDoc
+} from './style.js';
 import { isLocked, lockAllEvent, lockedNames, openEntityEditor } from './item-editor.js';
 import { nativeElement, panelDocument } from './surface.js';
 import { openTextPrompt } from './text-prompt.js';
@@ -103,10 +120,26 @@ export function itemsOf(snapshot) {
   return reg.order.map((id) => reg.items[id]).filter(Boolean);
 }
 
+const CODEX_PAGE_SIZE = 16;
+const MANAGER_PAGE_SIZE = 20;
+const RARITY_ORDER = Object.keys(Renderer.rarityLabels);
+const ITEM_SORTS = ['recent', 'rarity', 'name', 'equipped'];
+
+function sortItems(list) {
+  if (uiState.itemSort === 'recent') return [...list].reverse();
+  if (uiState.itemSort === 'rarity')
+    return [...list].sort((a, b) => RARITY_ORDER.indexOf(b.rarity) - RARITY_ORDER.indexOf(a.rarity));
+  if (uiState.itemSort === 'name')
+    return [...list].sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'ko'));
+  if (uiState.itemSort === 'equipped')
+    return [...list].sort((a, b) => Number(b.location === 'equipped') - Number(a.location === 'equipped'));
+  return list;
+}
+
 // The one inventory layout for render, paging, details and counts. Held money
-// leaves search, filters and the 60-item cap: the wallet bar shows it
-// (`wallet`, `both`) and/or it fills the first cells of every page (`both`,
-// `grid`). Ordinary items page as before after it.
+// leaves search and filters: the wallet bar shows it (`wallet`, `both`) and/or
+// it fills the first cells of every page (`both`, `grid`). Ordinary items page
+// without a hard 60-item cap.
 export function inventoryLayout(loaded) {
   // An observed item is something the player saw (an NPC's weapon), not
   // something carried: it stays on its message card, out of the inventory.
@@ -117,19 +150,21 @@ export function inventoryLayout(loaded) {
   const money = listed.filter(held);
   // The filter is applied before paging: hiding tiles of the drawn page in CSS left
   // an empty grid whenever the matches sat on another page.
-  const base = listed.filter((item) => !held(item) && matches(item)).slice(0, 60);
-  const items =
-    uiState.itemFilter === 'owned'
-      ? base.filter((item) => item.possession === 'owned')
-      : uiState.itemFilter === 'equipped'
-        ? base.filter((item) => item.location === 'equipped')
+  const base = listed.filter((item) => !held(item) && matches(item));
+  const filtered =
+    uiState.itemFilter === 'equipped'
+      ? base.filter((item) => item.location === 'equipped')
+      : uiState.itemFilter === 'stored'
+        ? base.filter((item) => item.location !== 'equipped')
         : base;
+  const items = sortItems(filtered);
   const mode = CURRENCY_DISPLAY_MODES.includes(loaded?.currencyDisplay) ? loaded.currencyDisplay : 'grid';
   const pageCount = Math.max(1, Math.ceil(items.length / ITEMX_ROOT_PAGE_SIZE));
   uiState.rootItemPage = Math.max(0, Math.min(pageCount - 1, uiState.rootItemPage));
   const start = uiState.rootItemPage * ITEMX_ROOT_PAGE_SIZE;
   const pinned = mode === 'wallet' ? [] : money;
   return {
+    mode,
     money,
     base,
     items,
@@ -137,6 +172,7 @@ export function inventoryLayout(loaded) {
     start,
     pinned: pinned.length,
     wallet: mode === 'grid' ? [] : money,
+    walletOnly: mode === 'wallet' ? money : [],
     page: [...pinned, ...items.slice(start, start + ITEMX_ROOT_PAGE_SIZE)]
   };
 }
@@ -145,14 +181,44 @@ export function rootPageItems(loaded) {
   return inventoryLayout(loaded).page;
 }
 
-function walletBarHtml(money) {
+function itemDetailSlots(loaded) {
+  const layout = inventoryLayout(loaded);
+  return [
+    ...layout.page.map((item, index) => ({
+      item,
+      inputId: `itemx2-detail-${index}`,
+      bodyClass: `itemx2-root-detail-body-${index}`
+    })),
+    ...layout.walletOnly.map((item, index) => ({
+      item,
+      inputId: `itemx2-detail-w-${index}`,
+      bodyClass: `itemx2-root-detail-body-w-${index}`
+    }))
+  ];
+}
+
+function walletBarHtml(money, mode = 'wallet') {
   if (!money.length) return '';
+  const targetFor = (index) => (mode === 'wallet' ? `itemx2-detail-w-${index}` : `itemx2-detail-${index}`);
   return `<div class="itemx2-wallet">${money
     .map(
-      (item) =>
-        `<span class="itemx2-wallet-coin"><i>${Core.esc(Core.resolveItemEmoji(item))}</i><b>${(Number(item.count) || 0).toLocaleString('en-US')}</b><small>${Core.esc(item.name)}</small></span>`
+      (item, index) =>
+        `<label class="itemx2-wallet-coin" for="${targetFor(index)}" role="button"><i>${Core.esc(Core.resolveItemEmoji(item))}</i><b>${(Number(item.count) || 0).toLocaleString('en-US')}</b><small>${Core.esc(item.name)}</small></label>`
     )
     .join('')}</div>`;
+}
+
+function sortBarHtml() {
+  const labels = {
+    recent: t('ui-panel.sort-recent'),
+    rarity: t('ui-panel.sort-rarity'),
+    name: t('ui-panel.sort-name'),
+    equipped: t('ui-panel.sort-equipped')
+  };
+  return `<div class="itemx2-sort-bar" role="group">${ITEM_SORTS.map(
+    (key) =>
+      `<button class="itemx2-sort-btn itemx2-sort-${key}${uiState.itemSort === key ? ' itemx2-sort-on' : ''}" type="button" aria-pressed="${uiState.itemSort === key ? 'true' : 'false'}">${labels[key]}</button>`
+  ).join('')}</div>`;
 }
 
 export function detailAnnotations(domain, entity) {
@@ -170,28 +236,44 @@ export function itemDetailHtml(item) {
   const motion = effectsMotion(),
     fx = effectsPack();
   const record = presentationRecord('item', item.id);
-  const key = `${item.id}:${Core.fnv1a(JSON.stringify([item, record.previous, record.review]))}:${motion}:${fx}`;
+  const key = `${item.id}:${Core.fnv1a(JSON.stringify([item, record.previous, record.review]))}:${motion}:${fx}:static`;
   const cached = detailHtmlCache.get(key);
   if (cached !== undefined) return cached;
-  const html = `<div class="itemx2-detail-stack">${Renderer.renderCard(item, { motion, fx })}${detailAnnotations('item', item)}</div>`;
+  const html = `<div class="itemx2-detail-stack">${Renderer.renderCard(item, { motion, fx, static: true })}${detailAnnotations('item', item)}</div>`;
   detailHtmlCache.set(key, html);
   return html;
 }
 
 export async function hydrateCheckedItemDetail(loaded) {
   if (!panelDocument() || !loaded) return false;
-  const detailItems = rootPageItems(loaded);
-  for (let index = 0; index < detailItems.length; index += 1) {
-    const selected = await panelDocument().querySelector(`#itemx2-detail-${index}:checked`);
+  for (const slot of itemDetailSlots(loaded)) {
+    const selected = await panelDocument().querySelector(`#${slot.inputId}:checked`);
     if (!selected) continue;
-    const html = itemDetailBodyHtml(detailItems[index]);
-    return fillDetailBody(`itemx2-root-detail-body-${index}`, Core.fnv1a(html), () => html);
+    const html = itemDetailBodyHtml(slot.item);
+    return fillDetailBody(slot.bodyClass, Core.fnv1a(html), () => html);
   }
   return false;
 }
 
 export function codexEntries(loaded, domain) {
-  return EntityHistory.currentEntities(loaded, domain).filter(matches).slice(0, 60);
+  return EntityHistory.currentEntities(loaded, domain).filter(matches);
+}
+
+export function codexPage(loaded, domain) {
+  const all = codexEntries(loaded, domain);
+  const pageKey = domain === 'skill' ? 'rootSkillPage' : 'rootMonsterPage';
+  const pageCount = Math.max(1, Math.ceil(all.length / CODEX_PAGE_SIZE));
+  uiState[pageKey] = Math.max(0, Math.min(pageCount - 1, uiState[pageKey]));
+  const start = uiState[pageKey] * CODEX_PAGE_SIZE;
+  return { all, pageCount, start, page: all.slice(start, start + CODEX_PAGE_SIZE) };
+}
+
+export function managerLayout(loaded) {
+  const all = itemsOf(loaded?.snapshot);
+  const pageCount = Math.max(1, Math.ceil(all.length / MANAGER_PAGE_SIZE));
+  uiState.managerPage = Math.max(0, Math.min(pageCount - 1, uiState.managerPage));
+  const start = uiState.managerPage * MANAGER_PAGE_SIZE;
+  return { all, pageCount, start, page: all.slice(start, start + MANAGER_PAGE_SIZE) };
 }
 
 // Manual deletion for items, skills and encounters. Models sometimes record one thing under
@@ -211,16 +293,32 @@ export function entityDeleteHtml(domain, armed) {
     ? `<div class="itemx2-codex-delete"><span class="itemx2-confirm-row"><small>${question}</small><span class="itemx2-manager-actions"><button class="itemx2-root-setting-button itemx2-setting-danger itemx2-entity-delete-yes" type="button">${t('ui-settings.confirm-yes-cleanup')}</button><button class="itemx2-root-setting-button itemx2-entity-delete-no" type="button">${t('ui-settings.confirm-no')}</button></span></span></div>`
     : `<div class="itemx2-codex-delete"><button class="itemx2-root-setting-button itemx2-entity-delete" type="button">${label}</button></div>`;
 }
-// The reader's editor and lock sit beside the delete control of items and skills; the locked
-// fields are listed beside them.
-export const EDITABLE_DOMAINS = new Set(['item', 'skill']);
+// The reader's editor sits beside the delete control of items, skills and encounters;
+// lock persistence is supported by the engine for items and skills.
+export const EDITABLE_DOMAINS = new Set(['item', 'skill', 'monster']);
+export const LOCKABLE_DOMAINS = new Set(['item', 'skill']);
 export function entityEditHtml(domain, entity) {
-  const locked = lockedNames(entity, domain);
-  return `<div class="itemx2-codex-delete itemx2-item-edit-row">${locked ? `<small class="itemx2-item-locked">${Core.esc(t('ui-editor.locked', locked))}</small>` : ''}<button class="itemx2-root-setting-button itemx2-entity-lock${isLocked(entity) ? ' itemx2-entity-lock-on' : ''}" type="button">${isLocked(entity) ? t('ui-editor.item-unlock') : t('ui-editor.item-lock')}</button><button class="itemx2-root-setting-button itemx2-entity-edit" type="button">${t('ui-editor.open')}</button></div>`;
+  const canLock = LOCKABLE_DOMAINS.has(domain);
+  const locked = canLock ? lockedNames(entity, domain) : '';
+  const lockBtn = canLock
+    ? `<button class="itemx2-root-setting-button itemx2-entity-lock${isLocked(entity) ? ' itemx2-entity-lock-on' : ''}" type="button">${isLocked(entity) ? t('ui-editor.item-unlock') : t('ui-editor.item-lock')}</button>`
+    : '';
+  return `<div class="itemx2-codex-delete itemx2-item-edit-row">${locked ? `<small class="itemx2-item-locked">${Core.esc(t('ui-editor.locked', locked))}</small>` : ''}${lockBtn}<button class="itemx2-root-setting-button itemx2-entity-edit" type="button">${t('ui-editor.open')}</button></div>`;
+}
+export function itemQuickActionsHtml(item) {
+  if (!item || item.possession === 'removed') return '';
+  const currency = Core.isCurrency(item);
+  const equipBtn = currency
+    ? ''
+    : `<button class="itemx2-root-setting-button itemx2-item-equip" type="button">${item.location === 'equipped' ? t('ui-panel.quick-unequip') : t('ui-panel.quick-equip')}</button>`;
+  return `<div class="itemx2-quick-actions">${equipBtn}<button class="itemx2-root-setting-button itemx2-item-count" type="button">${t('ui-panel.quick-count')}</button><button class="itemx2-root-setting-button itemx2-item-money" type="button">${currency ? t('ui-panel.money-unmark') : t('ui-panel.money-mark')}</button><button class="itemx2-root-setting-button itemx2-item-reroll" type="button">${t('ui-panel.014')}</button></div>`;
 }
 export function itemDetailBodyHtml(item) {
   // Inside the stack, under the card: as a sibling it became a second flex column.
-  const block = entityEditHtml('item', item) + entityDeleteHtml('item', deleteArmed === `item:${item.id}`);
+  const block =
+    itemQuickActionsHtml(item) +
+    entityEditHtml('item', item) +
+    entityDeleteHtml('item', deleteArmed === `item:${item.id}`);
   return itemDetailHtml(item).replace(/<\/div>$/, () => `${block}</div>`);
 }
 export async function selectedCodexEntity(domain, loaded) {
@@ -231,33 +329,68 @@ export async function selectedCodexEntity(domain, loaded) {
   return codexEntries(loaded, domain)[Number(await marker.textContent())] || null;
 }
 export async function selectedItem(loaded) {
-  const items = rootPageItems(loaded);
-  for (let index = 0; index < items.length; index += 1)
-    if (await panelDocument()?.querySelector(`#itemx2-detail-${index}:checked`)) return items[index];
+  for (const slot of itemDetailSlots(loaded))
+    if (await panelDocument()?.querySelector(`#${slot.inputId}:checked`)) return slot.item;
   return null;
+}
+const manualItemPatch = (id, fields = {}, extra = {}) => ({
+  kind: 'patch',
+  patch: {
+    id,
+    action: null,
+    op: null,
+    fields,
+    quantity: null,
+    destination: '',
+    reason: 'manual_edit',
+    slot: null,
+    inputs: null,
+    outputs: null,
+    equip: null,
+    unequip: null,
+    ...extra
+  }
+});
+async function toggleItemCurrency(loaded, target, tab) {
+  const marking = !Core.isCurrency(target);
+  const events = [manualItemPatch(target.id, { currency: marking }, { op: 'merge', reason: 'manual_currency' })];
+  if (marking && target.possession !== 'owned')
+    events.push(manualItemPatch(target.id, { count: 0 }, { action: 'set', reason: 'manual_currency' }));
+  try {
+    await commitManualEvents(loaded, events, marking ? t('ui-panel.money-mark') : t('ui-panel.money-unmark'));
+  } catch (error) {
+    setStatus(t('ui-panel.010'));
+    await notifyUser(`ITEMX: ${error.message || error}`, 'error');
+  }
+  await openRootInventory({ open: true, tab });
+}
+async function promptItemReroll(loaded, target, tab) {
+  await openTextPrompt({
+    title: `${t('ui-panel.014')} · ${target.name}`,
+    note: t('ui-panel.040.3'),
+    placeholder: t('ui-panel.040.4'),
+    max: 1000,
+    submitLabel: t('ui-panel.014'),
+    tab,
+    onSubmit: async (note) => {
+      setStatus(note ? t('ui-panel.017') : t('aux.019'));
+      try {
+        const itemEvent = await runItemModel('reroll', loaded, target, note);
+        await commitManualEvents(loaded, [itemEvent], note ? t('ui-panel.015') : t('ui-panel.014'));
+      } catch (error) {
+        setStatus(t('ui-panel.013'));
+        await notifyUser(`ITEMX: ${error.message || error}`, 'error');
+      }
+      await openRootInventory({ open: true, tab });
+    }
+  });
 }
 export function deleteEvent(domain, id) {
   if (domain === 'skill') return { domain, kind: 'patch', patch: { id, action: null, op: 'remove', fields: {} } };
   // An ended encounter still lists in the bestiary, so encounters are purged outright.
   if (domain === 'monster')
     return { domain, kind: 'patch', manual: true, patch: { id, action: null, op: 'purge', fields: {} } };
-  return {
-    kind: 'patch',
-    patch: {
-      id,
-      action: null,
-      op: 'remove',
-      fields: {},
-      quantity: null,
-      destination: '',
-      reason: 'manual_remove',
-      slot: null,
-      inputs: null,
-      outputs: null,
-      equip: null,
-      unequip: null
-    }
-  };
+  return manualItemPatch(id, {}, { op: 'remove', reason: 'manual_remove' });
 }
 // The open entry and the selector of its detail body. Every detail opened
 // before stays in the DOM (hidden) with its own delete button, so a control is
@@ -265,12 +398,12 @@ export function deleteEvent(domain, id) {
 // be a hidden one and never take the click.
 async function openDeleteTarget(loaded, domain) {
   if (domain === 'item') {
-    const items = rootPageItems(loaded);
-    for (let index = 0; index < items.length; index += 1)
-      if (await panelDocument()?.querySelector(`#itemx2-detail-${index}:checked`))
+    for (const slot of itemDetailSlots(loaded))
+      if (await panelDocument()?.querySelector(`#${slot.inputId}:checked`))
         return {
-          entity: items[index],
-          scope: (prefix) => `#itemx2-detail-${index}:checked ~ .${prefix}itemx2-root-detail`
+          entity: slot.item,
+          bodyClass: slot.bodyClass,
+          scope: (prefix) => `#${slot.inputId}:checked ~ .${prefix}itemx2-root-detail`
         };
     return null;
   }
@@ -293,6 +426,103 @@ export async function routeEntityDelete(event, loaded, domain) {
   if (!panelDocument()) return false;
   const target = await openDeleteTarget(loaded, domain);
   if (!target) return false;
+  if (domain === 'item' && target.entity.possession !== 'removed') {
+    if (await hitInOpenDetail(event, target, 'itemx2-item-equip')) {
+      deleteArmed = '';
+      const item = target.entity;
+      const equipping = item.location !== 'equipped';
+      let ev;
+      if (equipping) {
+        const usedSlots = new Set(
+          itemsOf(loaded.snapshot)
+            .filter((one) => one.id !== item.id && one.location === 'equipped' && one.slot)
+            .map((one) => String(one.slot).trim().toLowerCase())
+        );
+        const preferred = String(item.slot || '').trim();
+        const slot = preferred && !usedSlots.has(preferred.toLowerCase()) ? preferred : `equip_${item.id}`;
+        ev = manualItemPatch(item.id, {}, { action: 'equip', slot, reason: 'manual_equip' });
+      } else {
+        ev = manualItemPatch(item.id, {}, { action: 'unequip', reason: 'manual_unequip' });
+      }
+      try {
+        await commitManualEvents(loaded, [ev], equipping ? t('ui-panel.quick-equip') : t('ui-panel.quick-unequip'));
+        await showRootFeedback(
+          equipping
+            ? t('ui-panel.quick-equip-done', item.name || item.id)
+            : t('ui-panel.quick-unequip-done', item.name || item.id),
+          'success',
+          2800
+        );
+      } catch (error) {
+        await notifyUser(t('ui-editor.failed', error.message || error), 'error');
+      }
+      await openRootInventory({ open: true, tab: 'inventory' });
+      return true;
+    }
+    if (await hitInOpenDetail(event, target, 'itemx2-item-count')) {
+      deleteArmed = '';
+      const item = target.entity;
+      await openTextPrompt({
+        title: t('ui-panel.quick-count-title', item.name || item.id),
+        note: t('ui-panel.quick-count-note'),
+        value: String(Math.max(0, Math.floor(Number(item.count) || 0))),
+        max: 24,
+        submitOnEnter: true,
+        submitLabel: t('ui-editor.save'),
+        tab: 'inventory',
+        onSubmit: async (raw) => {
+          const parsed = Number(String(raw || '').replace(/[,\s_]/g, ''));
+          if (!Number.isFinite(parsed) || parsed < 0 || !Number.isInteger(parsed)) {
+            await openRootInventory({ open: true, tab: 'inventory' });
+            await notifyUser(t('ui-panel.quick-count-invalid'), 'error');
+            return;
+          }
+          const have = Math.max(0, Math.floor(Number(item.count) || 0));
+          if (parsed !== have) {
+            const events = Core.isCurrency(item)
+              ? [manualItemPatch(item.id, { count: parsed }, { action: 'set', reason: 'manual_count' })]
+              : parsed > have
+                ? [manualItemPatch(item.id, {}, { action: 'acquire', quantity: parsed - have, reason: 'manual_count' })]
+                : parsed === 0
+                  ? [manualItemPatch(item.id, {}, { action: 'consume', quantity: 'all', reason: 'manual_count' })]
+                  : [
+                      manualItemPatch(
+                        item.id,
+                        {},
+                        { action: 'consume', quantity: have - parsed, reason: 'manual_count' }
+                      )
+                    ];
+            try {
+              await commitManualEvents(loaded, events, t('ui-panel.quick-count'));
+              await openRootInventory({ open: true, tab: 'inventory' });
+              await showRootFeedback(
+                t('ui-panel.quick-count-done', item.name || item.id, parsed.toLocaleString('en-US')),
+                'success',
+                2800
+              );
+              return;
+            } catch (error) {
+              await openRootInventory({ open: true, tab: 'inventory' });
+              await notifyUser(t('ui-editor.failed', error.message || error), 'error');
+              return;
+            }
+          }
+          await openRootInventory({ open: true, tab: 'inventory' });
+        }
+      });
+      return true;
+    }
+    if (await hitInOpenDetail(event, target, 'itemx2-item-money')) {
+      deleteArmed = '';
+      await toggleItemCurrency(loaded, target.entity, 'inventory');
+      return true;
+    }
+    if (await hitInOpenDetail(event, target, 'itemx2-item-reroll')) {
+      deleteArmed = '';
+      await promptItemReroll(loaded, target.entity, 'inventory');
+      return true;
+    }
+  }
   if (EDITABLE_DOMAINS.has(domain) && (await hitInOpenDetail(event, target, 'itemx2-entity-edit'))) {
     deleteArmed = '';
     try {
@@ -302,7 +532,7 @@ export async function routeEntityDelete(event, loaded, domain) {
     }
     return true;
   }
-  if (EDITABLE_DOMAINS.has(domain) && (await hitInOpenDetail(event, target, 'itemx2-entity-lock'))) {
+  if (LOCKABLE_DOMAINS.has(domain) && (await hitInOpenDetail(event, target, 'itemx2-entity-lock'))) {
     deleteArmed = '';
     const entity = target.entity,
       locking = !isLocked(entity);
@@ -471,22 +701,44 @@ export async function updateRootLoading(label) {
 }
 
 export async function showRootFeedback(message, tone = 'success', timeoutMs = 2600) {
-  // Toasts belong to the open panel; with the drawer closed there is nowhere to show one.
-  const doc = panelDocument();
-  if (!doc || !(uiState.panelOpen || (uiState.rootDrawer && uiState.rootOpen))) return false;
+  const panelVisible = Boolean(uiState.panelOpen || (uiState.rootDrawer && uiState.rootOpen));
+  const doc = panelVisible ? panelDocument() : mainDoc();
+  if (!doc) return false;
   try {
-    const toast = (await doc.querySelector('.x-risu-itemx2-feedback')) || (await doc.querySelector('.itemx2-feedback'));
+    let toast = null;
+    if (panelVisible) {
+      toast =
+        (await doc.querySelector('.x-risu-itemx2-root-panel > .x-risu-itemx2-feedback')) ||
+        (await doc.querySelector('.itemx2-root-panel > .itemx2-feedback')) ||
+        (await doc.querySelector('.x-risu-itemx2-feedback')) ||
+        (await doc.querySelector('.itemx2-feedback'));
+    } else {
+      toast = await doc.querySelector('.x-risu-itemx2-host-feedback');
+      if (!toast && typeof doc.createElement === 'function') {
+        const hostParent = uiState.rootDrawer || (await doc.querySelector('body'));
+        if (hostParent) {
+          toast = await doc.createElement('div');
+          await toast.setAttribute('x-itemx2-toast', 'host');
+          await toast.setClassName('x-risu-itemx2-feedback x-risu-itemx2-host-feedback');
+          await hostParent.appendChild(toast);
+        }
+      }
+    }
     if (!toast) return false;
     workQueue.clearTimer('feedbackTimer');
     await toast.setTextContent(message);
-    for (const value of ['success', 'error', 'working']) await toast.removeClass(`x-risu-itemx2-feedback-${value}`);
-    await toast.addClass(`x-risu-itemx2-feedback-${tone}`);
-    await toast.addClass('x-risu-itemx2-feedback-on');
+    for (const value of ['success', 'error', 'working']) {
+      await toast.removeClass(`x-risu-itemx2-feedback-${value}`);
+      await toast.removeClass(`itemx2-feedback-${value}`);
+    }
+    const prefix = uiState.panelOpen ? '' : 'x-risu-';
+    await toast.addClass(`${prefix}itemx2-feedback-${tone}`);
+    await toast.addClass(`${prefix}itemx2-feedback-on`);
     if (timeoutMs > 0) {
       workQueue.schedule(
         'feedbackTimer',
         () => {
-          void toast.removeClass('x-risu-itemx2-feedback-on').catch(() => {});
+          void toast.removeClass(`${prefix}itemx2-feedback-on`).catch(() => {});
         },
         timeoutMs,
         false
@@ -536,6 +788,17 @@ export function scheduleHostDomSync(delayMs = 320, { light = false } = {}) {
   );
 }
 
+// Releases host objects (SafeElement, SafeMutationRecord) we are done with.
+// Plain values and stubs without `release` are skipped; a failed release only
+// means the host already dropped it.
+function releaseHeld(values) {
+  for (const value of values) {
+    try {
+      if (value && typeof value.release === 'function') void Promise.resolve(value.release()).catch(() => {});
+    } catch {}
+  }
+}
+
 export async function installHostObserver() {
   if (!mainDoc() || hostObserver || typeof host().createMutationObserver !== 'function') return;
   try {
@@ -545,15 +808,21 @@ export async function installHostObserver() {
     // classifies at most two records: mutations confined to our own drawer are
     // ignored, anything else schedules one debounced host sync.
     hostObserver = await host().createMutationObserver(async (recordsSafe) => {
-      if (isUnloading()) return;
-      // A streaming flush repaints the message: classifying its records would
-      // cost bridge round trips per flush. The debounced sync decides instead.
-      if (scrollActive() || outputActive()) return scheduleHostDomSync();
+      // The host keeps every object it hands us (records, targets) until we
+      // release it; an unreleased batch pins its removed DOM nodes for the
+      // whole session. Each one is released as soon as it has been read.
+      const held = [recordsSafe];
       try {
+        if (isUnloading()) return;
+        // A streaming flush repaints the message: classifying its records would
+        // cost bridge round trips per flush. The debounced sync decides instead.
+        if (scrollActive() || outputActive()) return scheduleHostDomSync();
         const records = await host().unwarpSafeArray(recordsSafe);
+        held.push(...records);
         const sample = records.length > 1 ? [records[0], records.at(-1)] : records;
         for (const record of sample) {
           const target = await record.getTarget();
+          held.push(target);
           if (!target || !(await target.matches('[x-itemx2-drawer="owner"], [x-itemx2-drawer="owner"] *')))
             return scheduleHostDomSync();
         }
@@ -561,6 +830,8 @@ export async function installHostObserver() {
       } catch (error) {
         debugRecord('host observer classify', error?.message || String(error));
         scheduleHostDomSync();
+      } finally {
+        releaseHeld(held);
       }
     });
     if (!hostObserver?.observe) throw new Error('Mutation observer unavailable');
@@ -649,6 +920,7 @@ export async function setRootOpen(open) {
       // A pending yes / no question does not survive closing the drawer.
       uiState.cleanupArmed = false;
       uiState.storageCleanupArmed = false;
+      uiState.managerDeleteArmed = '';
       deleteArmed = '';
       uiState.allowDrawerOverSettings = false;
       invalidateHostSettingsVisibility();
@@ -670,6 +942,10 @@ export async function resetRuntimeForContext(active) {
   clearEventBursts();
   armRemountWatchdog();
   uiState.rootItemPage = 0;
+  uiState.rootSkillPage = 0;
+  uiState.rootMonsterPage = 0;
+  uiState.managerPage = 0;
+  uiState.managerDeleteArmed = '';
   forgetDetailBodies();
   invalidateHostSettingsVisibility();
   invalidateLoaded();
@@ -806,9 +1082,9 @@ export function skillSummaryHtml(skill, rarityMode = 'world') {
   return `${codexListFx('skill', skillFxClasses(skill, rarityMode))}<span class="itemx2-codex-glyph">${Core.esc(skillEmoji(skill))}</span><span class="itemx2-codex-copy"><strong>${Core.esc(skill.name)}</strong><small>${Core.esc(skill.rank)} · ${levelLabel} · ${masteryLabel}</small><span class="itemx2-codex-tags"><i>${Core.esc(skillTypeLabel(skill.type))}</i><i>${Core.esc(skillStatusLabel(skill.status))}</i>${skill.affinity && Renderer.affinities[skill.affinity] ? `<i>${Core.esc(Renderer.affinities[skill.affinity].name)}</i>` : skill.affinity ? `<i>${Core.esc(skill.affinity)}</i>` : ''}</span></span><span class="itemx2-skill-meta"><small>${t('presentation.033')}</small><b>${Core.esc(skill.cost || t('ui-settings.150'))}</b><small>${t('presentation.031')}</small><b>${Core.esc(skill.cooldown || t('ui-settings.150'))}</b></span><span class="itemx2-mastery">${Array.from({ length: 5 }, (_, index) => `<i class="${index < filled ? 'on' : ''}"></i>`).join('')}</span>`;
 }
 
-// Drawer pages use the chat card, opened, plus the change and review notes.
+// Drawer pages use the chat card, non-collapsible, plus the change and review notes.
 export function skillPageHtml(skill, back, rarityMode = 'world') {
-  const card = renderSkillCard(skill, { motion: effectsMotion(), rarityMode, full: true });
+  const card = renderSkillCard(skill, { motion: effectsMotion(), rarityMode, full: true, static: true });
   return `<div class="itemx-codex-page itemx2-codex-page">${back}<div class="itemx2-detail-stack">${card}${detailAnnotations('skill', skill)}</div></div>`;
 }
 
@@ -816,7 +1092,7 @@ export function monsterSummaryHtml(monster, portrait = '') {
   const visual = portrait
     ? `<img src="${Core.esc(portrait)}" alt="">`
     : `<span class="itemx2-codex-glyph">${Core.esc(encounterEmoji(monster))}</span>`;
-  return `${codexListFx('encounter', encounterFxClasses(monster))}${visual}<span class="itemx2-codex-copy"><strong>${Core.esc(monster.name)}</strong><small>${Core.esc(monster.kind)} ${t('ui-panel.107.1')} ${Core.esc(monster.threat)} · ${Core.esc(encounterStatusLabel(monster.status))}</small><span class="itemx2-codex-tags"><i>${Core.esc(relationLabel(monster.relation))}</i>${(
+  return `${codexListFx('encounter', encounterFxClasses(monster))}${visual}<span class="itemx2-codex-copy"><strong>${Core.esc(monster.name)}</strong><small>${Core.esc(monster.kind)} · ${Core.esc(threatDisplay(monster.threat))} · ${Core.esc(encounterStatusLabel(monster.status))}</small><span class="itemx2-codex-tags"><i>${Core.esc(relationLabel(monster.relation))}</i>${(
     monster.weaknesses || []
   )
     .slice(0, 2)
@@ -825,7 +1101,7 @@ export function monsterSummaryHtml(monster, portrait = '') {
 }
 
 export function monsterPageHtml(monster, portrait, back) {
-  const card = renderEncounterCard(monster, { motion: effectsMotion(), portrait, full: true });
+  const card = renderEncounterCard(monster, { motion: effectsMotion(), portrait, full: true, static: true });
   return `<div class="itemx-codex-page itemx2-codex-page">${back}<div class="itemx2-detail-stack">${card}${detailAnnotations('monster', monster)}</div></div>`;
 }
 
@@ -927,7 +1203,7 @@ export const updateLabelHtml = () =>
 // bot that does not want an item codex wants it off from the first message.
 // Leaving it on costs about 2,900 tokens of protocol on every request.
 export function panelMenuHtml(native = true, enabled = true) {
-  return `<div class="itemx2-panel-actions"><button class="itemx-ph-btn itemx2-sw-power itemx2-setting-toggle${enabled ? ' itemx2-power-on' : ''}" type="button" role="switch" aria-checked="${enabled ? 'true' : 'false'}" aria-label="${t('ui-panel.power')}" title="${t('ui-panel.power')}"></button><label class="itemx-ph-btn itemx2-search-open" for="itemx2-search-toggle" role="button" aria-label="${t('ui-panel.054.3')}" title="${t('ui-panel.054.3')}">🔍</label><button class="itemx-ph-btn itemx2-history-open" type="button" aria-label="${t('ui-panel.history-open')}" title="${t('ui-panel.history-open')}">${t('ui-panel.058.1')}</button><button class="itemx-ph-btn ${native ? 'itemx2-root-close' : ''}" type="button" aria-label="${t('ui-settings.138.2')}" title="${t('ui-settings.138.2')}">✕</button></div>`;
+  return `<div class="itemx2-panel-actions"><button class="itemx-ph-btn itemx2-sw-power itemx2-setting-toggle${enabled ? ' itemx2-power-on' : ''}" type="button" role="switch" aria-checked="${enabled ? 'true' : 'false'}" aria-label="${t('ui-panel.power')}" title="${t('ui-panel.power')}"></button><button class="itemx-ph-btn itemx2-search-open${uiState.query ? ' itemx2-search-active' : ''}" type="button" aria-label="${t('ui-panel.054.3')}" title="${t('ui-panel.054.3')}">🔍</button><button class="itemx-ph-btn itemx2-history-open" type="button" aria-label="${t('ui-panel.history-open')}" title="${t('ui-panel.history-open')}">${t('ui-panel.058.1')}</button><button class="itemx-ph-btn ${native ? 'itemx2-root-close' : ''}" type="button" aria-label="${t('ui-settings.138.2')}" title="${t('ui-settings.138.2')}">✕</button></div>`;
 }
 
 export function historyDomain(tab) {
@@ -1130,36 +1406,62 @@ export async function routeHistoryControls(event) {
 }
 
 export function searchControlsHtml() {
-  return `<!--ITEMX2-SEARCH-START--><div class="itemx2-search-controls"><button class="itemx2-search-query${uiState.query ? '' : ' itemx2-search-empty'}" type="button" aria-label="${t('ui-panel.054.1')}">${Core.esc(uiState.query || t('ui-panel.054.2'))}</button><button class="itemx2-search-clear" type="button">${t('ui-panel.054.4')}</button></div><!--ITEMX2-SEARCH-END-->`;
+  if (!uiState.query) return '';
+  return `<!--ITEMX2-SEARCH-START--><div class="itemx2-search-controls"><button class="itemx2-search-query" type="button" aria-label="${t('ui-panel.054.1')}">🔍 ${Core.esc(uiState.query)}</button><button class="itemx2-search-clear" type="button" aria-label="${t('ui-panel.054.4')}" title="${t('ui-panel.054.4')}">✕</button></div><!--ITEMX2-SEARCH-END-->`;
+}
+
+function managerBodyInner(loaded) {
+  const layout = managerLayout(loaded);
+  const rows =
+    layout.page
+      .map((item, index) => {
+        const rarityText = item.displayRarity || Renderer.own(Renderer.rarityLabels, item.rarity) || item.rarity || '';
+        const possText = Renderer.own(Renderer.possessionLabels, item.possession) || item.possession || '';
+        const locText = Renderer.own(Renderer.locationLabels, item.location) || item.location || '';
+        const confirmRow =
+          uiState.managerDeleteArmed === item.id
+            ? `<span class="itemx2-confirm-row"><small>${Core.esc(t('ui-panel.012', item.name))}</small><span class="itemx2-manager-actions"><button class="itemx2-root-setting-button itemx2-setting-danger itemx2-manager-remove-yes-${index}" type="button">${t('ui-settings.confirm-yes-cleanup')}</button><button class="itemx2-root-setting-button itemx2-manager-remove-no-${index}" type="button">${t('ui-settings.confirm-no')}</button></span></span>`
+            : '';
+        return `<div class="itemx2-manager-row itemx2-manager-row-${index}"><span class="itemx2-manager-name"><strong>${Core.esc(Core.resolveItemEmoji(item))} ${Core.esc(item.name)}</strong><small>${Core.esc(rarityText)} · ${Core.esc(possText)} / ${Core.esc(locText)}</small></span><span class="itemx2-manager-actions"><button class="itemx2-manager-reroll-${index}" type="button">${t('ui-panel.014')}</button><button class="itemx2-manager-money-${index}" type="button">${Core.isCurrency(item) ? t('ui-panel.money-unmark') : t('ui-panel.money-mark')}</button><button class="itemx2-manager-remove itemx2-manager-remove-${index}" type="button" ${item.possession === 'removed' ? 'disabled' : ''}>${t('ui-panel.remove')}</button></span>${confirmRow}</div>`;
+      })
+      .join('') || `<div class="itemx2-root-empty">${t('ui-panel.041.1')}</div>`;
+  const pager =
+    layout.pageCount > 1
+      ? `<div class="itemx2-manager-pager"><span class="itemx2-root-pager"><button class="itemx2-manager-page-prev" type="button" ${uiState.managerPage === 0 ? 'disabled' : ''}>‹</button><b>${uiState.managerPage + 1} / ${layout.pageCount}</b><button class="itemx2-manager-page-next" type="button" ${uiState.managerPage >= layout.pageCount - 1 ? 'disabled' : ''}>›</button></span></div>`
+      : '';
+  return `<p class="itemx2-manager-label">${t('ui-panel.040.3')}</p><div class="itemx2-manager-list">${rows}</div>${pager}<div class="itemx2-manager-create"><button class="itemx2-root-setting-button itemx2-manager-create-button" type="button">${t('ui-panel.040.7')}</button></div>`;
+}
+
+export async function patchManagerBody(loaded) {
+  const body = await queryMainClass('itemx2-manager-body');
+  if (!body) return false;
+  await body.setInnerHTML(managerBodyInner(loaded));
+  return true;
 }
 
 export function rootInventoryParts(loaded, open = true, tab = 'inventory') {
   if (!open)
     return {
-      html: `${rootBadgeHtml(loaded)}<div class="itemx2-root-layer"><section class="itemx-panel itemx2-root-panel" aria-label="ITEMX"><div class="itemx2-tab-loading itemx2-open-loading" role="status" aria-live="polite"><i></i><strong>${t('ui-panel.053.1')}</strong><small>${t('ui-panel.053.2')}</small></div></section></div>`
+      html: `${rootBadgeHtml(loaded)}<div class="itemx2-root-layer"><section class="itemx-panel itemx2-root-panel" aria-label="ITEMX"><div class="itemx2-tab-loading itemx2-open-loading" role="status" aria-live="polite"><i></i><strong>${t('ui-panel.053.1')}</strong><small>${t('ui-panel.053.2')}</small></div></section></div><div class="itemx2-feedback itemx2-host-feedback" role="status" aria-live="polite"></div>`
     };
   const layout = inventoryLayout(loaded);
-  const all = tab === 'settings' ? itemsOf(loaded.snapshot).slice(0, 60) : layout.items;
+  const all = tab === 'settings' ? itemsOf(loaded.snapshot) : layout.items;
   const pageCount = layout.pageCount;
   const pageStart = layout.start;
   const inventoryPage = tab === 'inventory' ? layout.page : [];
-  const skills = (loaded.codexSnapshot?.skills?.order || [])
-    .map((id) => loaded.codexSnapshot.skills.entries[id])
-    .filter(Boolean)
-    .filter((entity) => !EntityHistory.terminal('skill', entity))
-    .filter(matches)
-    .slice(0, 60);
-  const monsters = codexEntries(loaded, 'monster');
+  const skillPage = tab === 'skills' ? codexPage(loaded, 'skill') : { all: [], pageCount: 1, start: 0, page: [] };
+  const monsterPage = tab === 'bestiary' ? codexPage(loaded, 'monster') : { all: [], pageCount: 1, start: 0, page: [] };
   const counted = tab === 'settings' ? all : layout.base;
   const counts = {
     all: counted.length,
     owned: counted.filter((item) => item.possession === 'owned').length,
-    equipped: counted.filter((item) => item.location === 'equipped').length
+    equipped: counted.filter((item) => item.location === 'equipped').length,
+    stored: counted.filter((item) => item.location !== 'equipped').length
   };
   const filters = [
     ['all', t('ui-panel.052')],
-    ['owned', t('ui-panel.051')],
-    ['equipped', t('presentation.046')]
+    ['equipped', t('presentation.046')],
+    ['stored', t('render.043')]
   ];
   const controls = filters
     .map(
@@ -1167,30 +1469,45 @@ export function rootInventoryParts(loaded, open = true, tab = 'inventory') {
         `<input class="itemx2-root-control itemx2-root-filter-${key}" id="itemx2-filter-${key}" name="itemx2-filter" type="radio" ${key === ITEM_FILTERS.find((name) => name === uiState.itemFilter || name === 'all') ? 'checked' : ''}>`
     )
     .join('');
-  // CSS-only, like the tab radios: the header label flips this and the search
-  // bar appears. No proxy round-trip, and the bar costs no height until asked.
-  const searchToggle = `<input class="itemx2-root-control itemx2-search-toggle" id="itemx2-search-toggle" type="checkbox"${uiState.query ? ' checked' : ''}>`;
   const skillList =
     tab === 'skills'
-      ? skills
-          .map(
-            (skill, index) =>
-              `<div class="itemx2-codex-entry"><input class="itemx2-root-control itemx2-codex-entry-choice itemx2-skill-entry-choice" id="itemx2-skill-${index}" name="itemx2-skill-detail" type="radio"><label class="itemx2-codex-card itemx2-codex-summary itemx2-skill-card" for="itemx2-skill-${index}">${skillSummaryHtml(skill, loaded.rarityMode)}</label><div class="itemx-codex-page itemx2-codex-page itemx2-skill-detail itemx2-root-skill-detail-body-${index}"><span class="itemx2-codex-detail-index">${index}</span><span class="itemx2-detail-loading">${t('ui-panel.048.1')}</span></div></div>`
-          )
+      ? skillPage.page
+          .map((skill, localIndex) => {
+            const index = skillPage.start + localIndex;
+            return `<div class="itemx2-codex-entry"><input class="itemx2-root-control itemx2-codex-entry-choice itemx2-skill-entry-choice" id="itemx2-skill-${index}" name="itemx2-skill-detail" type="radio"><label class="itemx2-codex-card itemx2-codex-summary itemx2-skill-card" for="itemx2-skill-${index}">${skillSummaryHtml(skill, loaded.rarityMode)}</label><div class="itemx-codex-page itemx2-codex-page itemx2-skill-detail itemx2-root-skill-detail-body-${index}"><span class="itemx2-codex-detail-index">${index}</span><span class="itemx2-detail-loading">${t('ui-panel.048.1')}</span></div></div>`;
+          })
           .join('') || `<div class="itemx2-codex-empty">${t('ui-panel.047.1')}</div>`
+      : '';
+  const skillPager =
+    tab === 'skills' && skillPage.pageCount > 1
+      ? `<footer class="itemx2-codex-pager"><span class="itemx2-root-pager"><button class="itemx2-skill-page-prev" type="button" ${uiState.rootSkillPage === 0 ? 'disabled' : ''}>‹</button><b>${uiState.rootSkillPage + 1} / ${skillPage.pageCount}</b><button class="itemx2-skill-page-next" type="button" ${uiState.rootSkillPage >= skillPage.pageCount - 1 ? 'disabled' : ''}>›</button></span></footer>`
       : '';
   const monsterList =
     tab === 'bestiary'
-      ? monsters
-          .map((monster, index) => {
+      ? monsterPage.page
+          .map((monster, localIndex) => {
+            const index = monsterPage.start + localIndex;
             const portrait = loaded.portraitThumbs?.[monster.id] || loaded.portraits?.[monster.id] || '';
             return `<div class="itemx2-codex-entry"><input class="itemx2-root-control itemx2-codex-entry-choice itemx2-monster-entry-choice" id="itemx2-monster-${index}" name="itemx2-monster-detail" type="radio"><label class="itemx2-codex-card itemx2-codex-summary itemx2-bestiary-card ${monster.active ? 'active' : ''}" for="itemx2-monster-${index}">${monsterSummaryHtml(monster, portrait)}</label><div class="itemx-codex-page itemx2-codex-page itemx2-monster-detail itemx2-root-monster-detail-body-${index}"><span class="itemx2-codex-detail-index">${index}</span><span class="itemx2-detail-loading">${t('ui-panel.048.1')}</span></div></div>`;
           })
           .join('') || `<div class="itemx2-codex-empty">${t('ui-panel.045.1')}</div>`
       : '';
+  const monsterPager =
+    tab === 'bestiary' && monsterPage.pageCount > 1
+      ? `<footer class="itemx2-codex-pager"><span class="itemx2-root-pager"><button class="itemx2-monster-page-prev" type="button" ${uiState.rootMonsterPage === 0 ? 'disabled' : ''}>‹</button><b>${uiState.rootMonsterPage + 1} / ${monsterPage.pageCount}</b><button class="itemx2-monster-page-next" type="button" ${uiState.rootMonsterPage >= monsterPage.pageCount - 1 ? 'disabled' : ''}>›</button></span></footer>`
+      : '';
+  const walletDetails =
+    tab === 'inventory' && layout.walletOnly.length
+      ? layout.walletOnly
+          .map(
+            (_, index) =>
+              `<div class="itemx2-root-item itemx2-root-item-wallet-only"><input class="itemx2-root-control itemx2-root-detail-choice" id="itemx2-detail-w-${index}" name="itemx2-detail" type="radio"><div class="itemx2-root-detail itemx-body"><label class="itemx-back itemx2-root-back" for="itemx2-detail-none">${t('ui-panel.044.1')}</label><div class="itemx-detail itemx2-root-detail-body-w-${index}"><span class="itemx2-detail-loading">${t('ui-panel.048.1')}</span></div></div></div>`
+          )
+          .join('')
+      : '';
   const list =
     tab === 'inventory'
-      ? inventoryPage
+      ? (inventoryPage
           .map((item, index) => {
             const detailId = `itemx2-detail-${index}`;
             const tile = Renderer.renderTile(item)
@@ -1200,13 +1517,14 @@ export function rootInventoryParts(loaded, open = true, tab = 'inventory') {
               index < layout.pinned && 'itemx2-root-money',
               item.possession === 'owned' && 'itemx2-match-owned',
               item.location === 'equipped' && 'itemx2-match-equipped',
+              item.location !== 'equipped' && 'itemx2-match-stored',
               item.possession === 'removed' && 'itemx2-match-removed'
             ]
               .filter(Boolean)
               .join(' ');
             return `<div class="itemx2-root-item ${classes}"><input class="itemx2-root-control itemx2-root-detail-choice" id="${detailId}" name="itemx2-detail" type="radio"><label class="itemx2-root-tile-label itemx2-root-tile-${index}" for="${detailId}">${tile}</label><div class="itemx2-root-detail itemx-body"><label class="itemx-back itemx2-root-back" for="itemx2-detail-none">${t('ui-panel.044.1')}</label><div class="itemx-detail itemx2-root-detail-body-${index}"><span class="itemx2-detail-loading">${t('ui-panel.048.1')}</span></div></div></div>`;
           })
-          .join('') || `<div class="itemx2-root-empty">${t('ui-panel.043.1')}</div>`
+          .join('') || `<div class="itemx2-root-empty">${t('ui-panel.043.1')}</div>`) + walletDetails
       : '';
   const enabled = loaded.enabled === true;
   const skin = SETTINGS_SKINS.native;
@@ -1218,35 +1536,12 @@ export function rootInventoryParts(loaded, open = true, tab = 'inventory') {
       ? ''
       : (() => {
           const domainControls = settingsDomainControls(loaded, skin);
-          // Phase timings go above the log: they are what a stutter report needs. Only
-          // with debug on, so the panel a reader normally sees is unchanged.
           const storageParts = settingsStorageParts(loaded);
-          // A map of the screen beats six abbreviations: the slot sits where the badge will.
-          const managerRows =
-            tab === 'settings'
-              ? all
-                  .map(
-                    (item, index) =>
-                      `<div class="itemx2-manager-row itemx2-manager-row-${index}"><span class="itemx2-manager-name"><strong>${Core.esc(Core.resolveItemEmoji(item))} ${Core.esc(item.name)}</strong><small>${Core.esc(item.displayRarity || item.rarity)} · ${Core.esc(item.possession)} / ${Core.esc(item.location)}</small></span><span class="itemx2-manager-actions"><button class="itemx2-manager-reroll-${index}" type="button">${t('ui-panel.014')}</button><button class="itemx2-manager-money-${index}" type="button">${Core.isCurrency(item) ? t('ui-panel.money-unmark') : t('ui-panel.money-mark')}</button><button class="itemx2-manager-remove itemx2-manager-remove-${index}" type="button" ${item.possession === 'removed' ? 'disabled' : ''}>${t('ui-panel.remove')}</button></span></div>`
-                  )
-                  .join('') || `<div class="itemx2-root-empty">${t('ui-panel.041.1')}</div>`
-              : '';
-          const manager = `<details class="itemx2-manager-fold"><summary>${t('ui-panel.040.1')} <small>${t('ui-panel.040.2')}</small></summary><div class="itemx2-manager-body"><p class="itemx2-manager-label">${t('ui-panel.040.3')}</p><div class="itemx2-manager-list">${managerRows}</div><div class="itemx2-manager-create"><button class="itemx2-root-setting-button itemx2-manager-create-button" type="button">${t('ui-panel.040.7')}</button></div></div></details>`;
+          const manager = `<details class="itemx2-manager-fold"><summary>${t('ui-panel.040.1')} <small>${t('ui-panel.040.2')}</small></summary><div class="itemx2-manager-body">${managerBodyInner(loaded)}</div></details>`;
           const connection = connectionSummary();
-          const chips = [
-            ['hook', connection.hook],
-            ['dom', connection.dom],
-            ['listener', connection.listener]
-          ]
-            .map(
-              ([key, [label, tone]]) =>
-                `<i class="itemx2-status-chip itemx2-status-chip-${tone} itemx2-connection-${key}">${label}</i>`
-            )
-            .join('');
           const debugPanel = `<details class="itemx2-manager-fold itemx2-debug-fold">${debugFoldInner(loaded)}</details>`;
           return settingsPanelHtml(loaded, skin, {
             connection,
-            chips,
             domainControls,
             fontChoices,
             positionChoices,
@@ -1260,9 +1555,9 @@ export function rootInventoryParts(loaded, open = true, tab = 'inventory') {
       ? `<span class="itemx2-root-pager"><button class="itemx2-root-page-prev" type="button" ${uiState.rootItemPage === 0 ? 'disabled' : ''}>‹</button><b>${uiState.rootItemPage + 1} / ${pageCount}</b><button class="itemx2-root-page-next" type="button" ${uiState.rootItemPage >= pageCount - 1 ? 'disabled' : ''}>›</button></span>`
       : '';
   const shownEnd = Math.min(all.length, pageStart + inventoryPage.length - layout.pinned);
-  const inventoryContent = `<div class="itemx2-root-inventory"><nav class="itemx-seg itemx2-root-filters">${filters.map(([key, label]) => `<label class="itemx-seg-i itemx2-filter-chip-${key}" for="itemx2-filter-${key}">${label} <span class="itemx-seg-n">${counts[key]}</span></label>`).join('')}</nav><div class="itemx-tools itemx2-root-tools"><span class="itemx-tool">${loaded.effectsLevel !== 'off' ? t('ui-panel.035') : t('ui-panel.034')}</span><span class="itemx-search">${t('ui-panel.033.1')}</span></div>${walletBarHtml(layout.wallet)}<div class="itemx-body"><div class="itemx-grid">${list}</div></div><footer class="itemx-pf"><span>${all.length ? `${pageStart + 1}-${shownEnd}` : '0'} / ${all.length}${t('ui-panel.033.2')}${layout.money.length ? t('ui-panel.money-count', layout.money.length) : ''}${itemsOf(loaded.snapshot).length > 60 ? t('ui-panel.036') : ''}</span>${pager}</footer></div>`;
-  const skillsContent = `<div class="itemx2-root-skills itemx2-root-tab-active"><input class="itemx2-root-control" id="itemx2-skill-none" name="itemx2-skill-detail" type="radio" checked><div class="itemx2-codex-note">${t('ui-panel.032.1')}</div>${skillList}</div>`;
-  const bestiaryContent = `<div class="itemx2-root-bestiary itemx2-root-tab-active"><input class="itemx2-root-control" id="itemx2-monster-none" name="itemx2-monster-detail" type="radio" checked><div class="itemx2-codex-note">${t('ui-panel.031.1')}</div>${monsterList}</div>`;
+  const inventoryContent = `<div class="itemx2-root-inventory"><nav class="itemx-seg itemx2-root-filters">${filters.map(([key, label]) => `<label class="itemx-seg-i itemx2-filter-chip-${key}" for="itemx2-filter-${key}">${label} <span class="itemx-seg-n">${counts[key]}</span></label>`).join('')}</nav>${sortBarHtml()}${walletBarHtml(layout.wallet, layout.mode)}<div class="itemx-body"><div class="itemx-grid">${list}</div></div><footer class="itemx-pf"><span>${all.length ? `${pageStart + 1}-${shownEnd}` : '0'} / ${all.length}${t('ui-panel.033.2')}${layout.money.length ? t('ui-panel.money-count', layout.money.length) : ''}</span>${pager}</footer></div>`;
+  const skillsContent = `<div class="itemx2-root-skills itemx2-root-tab-active"><input class="itemx2-root-control" id="itemx2-skill-none" name="itemx2-skill-detail" type="radio" checked><div class="itemx2-codex-note">${t('ui-panel.032.1')}</div>${skillList}${skillPager}</div>`;
+  const bestiaryContent = `<div class="itemx2-root-bestiary itemx2-root-tab-active"><input class="itemx2-root-control" id="itemx2-monster-none" name="itemx2-monster-detail" type="radio" checked><div class="itemx2-codex-note">${t('ui-panel.031.1')}</div>${monsterList}${monsterPager}</div>`;
   const activeContent =
     tab === 'skills'
       ? skillsContent
@@ -1288,7 +1583,7 @@ export function rootInventoryParts(loaded, open = true, tab = 'inventory') {
     header,
     nav: tabs,
     body,
-    html: `${controls}${searchToggle}${rootBadgeHtml(loaded)}<div class="itemx2-root-layer"><section class="itemx-panel itemx2-root-panel" aria-label="ITEMX"><input class="itemx2-root-control" id="itemx2-detail-none" name="itemx2-detail" type="radio" checked><header class="itemx-ph"><span class="itemx-ph-text"><span class="itemx-ph-eyebrow">ITEMX · ${ITEMX_VERSION_LABEL}${updateLabelHtml()}</span><span class="itemx-ph-title">${Core.esc(loaded.character.name || t('ui-panel.023'))}</span><span class="itemx-ph-sub">${header}</span></span>${panelMenuHtml(true, enabled)}</header><nav class="itemx-main-tabs">${tabs}</nav><div class="itemx2-root-tab-body">${body}</div><div class="itemx2-feedback" role="status" aria-live="polite"></div></section></div>`
+    html: `${controls}${rootBadgeHtml(loaded)}<div class="itemx2-root-layer"><section class="itemx-panel itemx2-root-panel" aria-label="ITEMX"><input class="itemx2-root-control" id="itemx2-detail-none" name="itemx2-detail" type="radio" checked><header class="itemx-ph"><span class="itemx-ph-text"><span class="itemx-ph-eyebrow">ITEMX · ${ITEMX_VERSION_LABEL}${updateLabelHtml()}</span><span class="itemx-ph-title">${Core.esc(loaded.character.name || t('ui-panel.023'))}</span><span class="itemx-ph-sub">${header}</span></span>${panelMenuHtml(true, enabled)}</header><nav class="itemx-main-tabs">${tabs}</nav><div class="itemx2-root-tab-body">${body}</div><div class="itemx2-feedback" role="status" aria-live="polite"></div></section></div><div class="itemx2-feedback itemx2-host-feedback" role="status" aria-live="polite"></div>`
   };
 }
 
@@ -1296,7 +1591,7 @@ export const rootInventoryHtml = (loaded, open = true, tab = 'inventory') => roo
 
 // Owned and equipped counts of the listed items, shown in the header.
 function listedItemCounts(loaded, tab) {
-  const listed = tab === 'settings' ? itemsOf(loaded.snapshot).slice(0, 60) : inventoryLayout(loaded).base;
+  const listed = tab === 'settings' ? itemsOf(loaded.snapshot) : inventoryLayout(loaded).base;
   return {
     owned: listed.filter((item) => item.possession === 'owned').length,
     equipped: listed.filter((item) => item.location === 'equipped').length
@@ -1304,7 +1599,9 @@ function listedItemCounts(loaded, tab) {
 }
 
 export function headerStatusHtml(loaded, counts = listedItemCounts(loaded, uiState.activeRootTab || 'settings')) {
-  return `${loaded.enabled === true ? t('ui-panel.026', counts.owned, counts.equipped) : t('ui-panel.025')} · ${Core.esc(status())}`;
+  const base = loaded.enabled === true ? t('ui-panel.026', counts.owned, counts.equipped) : t('ui-panel.025');
+  const currentStatus = status();
+  return currentStatus && currentStatus !== t('status.ready') ? `${base} · ${Core.esc(currentStatus)}` : base;
 }
 
 // The debug fold's content; the <details> element itself stays in place so an
@@ -1315,13 +1612,21 @@ export function debugFoldInner(loaded) {
   const debugLog = loaded.debugEnabled
     ? `-- phase cost --\n${phaseReport()}\n\n${settingsDebugLog()}`
     : settingsDebugLog();
-  const items = itemsOf(loaded.snapshot).slice(0, 60).length;
-  const skills = (loaded.codexSnapshot?.skills?.order || [])
-    .map((id) => loaded.codexSnapshot.skills.entries[id])
-    .filter((entity) => entity && !EntityHistory.terminal('skill', entity) && matches(entity))
-    .slice(0, 60).length;
+  const items = itemsOf(loaded.snapshot).length;
+  const skills = codexEntries(loaded, 'skill').length;
   const monsters = codexEntries(loaded, 'monster').length;
-  return `<summary>${t('ui-panel.037.1')} <small>${loaded.debugEnabled ? t('ui-panel.038') : 'OFF'}</small></summary><div class="itemx2-debug-body"><button class="itemx2-root-setting-button itemx2-setting-debug ${loaded.debugEnabled ? 'itemx2-setting-on' : ''}" type="button">${t('ui-panel.log')} ${loaded.debugEnabled ? 'ON' : 'OFF'}</button><div class="itemx2-debug-grid"><b>${t('ui-panel.037.3')}</b><span>${Core.esc(loaded.key)}</span><b>${t('ui-panel.037.4')}</b><span>${currentGeneration()}</span><b>${t('ui-panel.037.5')}</b><span>${Core.esc(loaded.snapshot.fingerprint || '-')} / ${Core.esc(loaded.codexSnapshot.fingerprint || '-')}</span><b>${t('ui-panel.037.6')}</b><span>${items} / ${skills} / ${monsters}</span><b>${t('ui-panel.037.7')}</b><span>${Core.esc(lastError('hook') || lastError('dom') || t('ui-settings.150'))}</span></div><pre class="itemx2-debug-log">${Core.esc(debugLog)}</pre><button class="itemx2-root-setting-button itemx2-setting-debug-clear" type="button">${t('ui-panel.037.8')}</button></div>`;
+  const connection = connectionSummary();
+  const chips = [
+    ['hook', connection.hook],
+    ['dom', connection.dom],
+    ['listener', connection.listener]
+  ]
+    .map(
+      ([key, [label, tone]]) =>
+        `<i class="itemx2-status-chip itemx2-status-chip-${tone} itemx2-connection-${key}">${label}</i>`
+    )
+    .join('');
+  return `<summary>${t('ui-panel.037.1')} <small>${loaded.debugEnabled ? t('ui-panel.038') : 'OFF'}</small></summary><div class="itemx2-debug-body"><span class="itemx2-status-row">${chips}</span><button class="itemx2-root-setting-button itemx2-setting-debug ${loaded.debugEnabled ? 'itemx2-setting-on' : ''}" type="button">${t('ui-panel.log')} ${loaded.debugEnabled ? 'ON' : 'OFF'}</button><div class="itemx2-debug-grid"><b>${t('ui-panel.037.3')}</b><span>${Core.esc(loaded.key)}</span><b>${t('ui-panel.037.4')}</b><span>${currentGeneration()}</span><b>${t('ui-panel.037.5')}</b><span>${Core.esc(loaded.snapshot.fingerprint || '-')} / ${Core.esc(loaded.codexSnapshot.fingerprint || '-')}</span><b>${t('ui-panel.037.6')}</b><span>${items} / ${skills} / ${monsters}</span><b>${t('ui-panel.037.7')}</b><span>${Core.esc(lastError('hook') || lastError('dom') || t('ui-settings.150'))}</span></div><pre class="itemx2-debug-log">${Core.esc(debugLog)}</pre><button class="itemx2-root-setting-button itemx2-setting-debug-clear" type="button">${t('ui-panel.037.8')}</button></div>`;
 }
 
 export async function hostSettingsCard(hook) {
@@ -1385,6 +1690,13 @@ export const rootStateFingerprint = (loaded) =>
     Number(loaded.lorebookEncounterEnabled),
     Number(loaded.autoPruneEnabled),
     Number(loaded.debugEnabled),
+    Number(loaded.displayOverride),
+    loaded.skin || 'dark',
+    loaded.fontScale || 'small',
+    loaded.effectsLevel || 'full',
+    loaded.cardFx || 'prism',
+    loaded.currencyDisplay || 'grid',
+    Number(loaded.cardOpenLatest),
     loaded.authorNote || '',
     JSON.stringify(EntityHistory.preferences(loaded.prefs)),
     loaded.turn || 0
@@ -1430,13 +1742,14 @@ export async function buildHitTable(classNames) {
 }
 const ROOT_TABS = ['inventory', 'skills', 'bestiary', 'settings'];
 // 'all' is last so an unknown stored value falls back to it.
-const ITEM_FILTERS = ['owned', 'equipped', 'all'];
+const ITEM_FILTERS = ['equipped', 'stored', 'all'];
 // The controls a click on the drawer can reach, given the open tab: the table
 // is filtered by tab so the settings rows are measured only on that tab.
 export function hitCandidates(tab = uiState.activeRootTab) {
   const actions = rootSettingActions();
   return [
     'itemx2-root-close',
+    'itemx2-search-open',
     'itemx2-search-query',
     'itemx2-search-clear',
     'itemx2-history-open',
@@ -1444,12 +1757,21 @@ export function hitCandidates(tab = uiState.activeRootTab) {
     ...ROOT_TABS.map((name) => `itemx2-root-tab-${name}`),
     ...actions.filter((action) => action.header).map((action) => action.hook),
     ...(tab === 'inventory'
-      ? ['itemx2-root-page-prev', 'itemx2-root-page-next', ...ITEM_FILTERS.map((key) => `itemx2-filter-chip-${key}`)]
+      ? [
+          'itemx2-root-page-prev',
+          'itemx2-root-page-next',
+          ...ITEM_FILTERS.map((key) => `itemx2-filter-chip-${key}`),
+          ...ITEM_SORTS.map((key) => `itemx2-sort-${key}`)
+        ]
       : []),
+    ...(tab === 'skills' ? ['itemx2-skill-page-prev', 'itemx2-skill-page-next'] : []),
+    ...(tab === 'bestiary' ? ['itemx2-monster-page-prev', 'itemx2-monster-page-next'] : []),
     ...(tab === 'settings'
       ? [
           'itemx2-manager-fold',
           'itemx2-manager-create-button',
+          'itemx2-manager-page-prev',
+          'itemx2-manager-page-next',
           ...SETTINGS_SECTIONS.map((key) => `itemx2-set-chip-${key}`),
           ...actions.map((action) => action.hook)
         ]
@@ -1542,22 +1864,29 @@ export async function installRootClickRouter(owner) {
       if (await eventHitsMainClass(event, 'itemx2-search-clear')) {
         uiState.query = '';
         uiState.rootItemPage = 0;
+        uiState.rootSkillPage = 0;
+        uiState.rootMonsterPage = 0;
         await openRootInventory({ open: true, tab: uiState.activeRootTab });
         return;
       }
-      if (await eventHitsMainClass(event, 'itemx2-search-query')) {
-        const tab = uiState.activeRootTab;
+      if (
+        (await eventHitsMainClass(event, 'itemx2-search-open')) ||
+        (await eventHitsMainClass(event, 'itemx2-search-query'))
+      ) {
+        const tab = uiState.activeRootTab === 'settings' ? 'inventory' : uiState.activeRootTab;
         await openTextPrompt({
           title: t('ui-panel.054.1'),
           note: t('ui-panel.054.2'),
           value: uiState.query,
           max: 200,
-          rows: 2,
+          submitOnEnter: true,
           submitLabel: t('ui-panel.054.3'),
           tab,
           onSubmit: async (text) => {
             uiState.query = text;
             uiState.rootItemPage = 0;
+            uiState.rootSkillPage = 0;
+            uiState.rootMonsterPage = 0;
             await openRootInventory({ open: true, tab });
           }
         });
@@ -1568,6 +1897,13 @@ export async function installRootClickRouter(owner) {
           if (!(await eventHitsMainClass(event, `itemx2-filter-chip-${key}`))) continue;
           if (uiState.itemFilter === key) return;
           uiState.itemFilter = key;
+          uiState.rootItemPage = 0;
+          await openRootInventory({ open: true, tab: 'inventory' });
+          return;
+        }
+        for (const key of ITEM_SORTS) {
+          if (!(await eventHitsMainClass(event, `itemx2-sort-${key}`))) continue;
+          uiState.itemSort = uiState.itemSort === key ? 'default' : key;
           uiState.rootItemPage = 0;
           await openRootInventory({ open: true, tab: 'inventory' });
           return;
@@ -1656,10 +1992,9 @@ export async function installRootClickRouter(owner) {
         // own repair button, and the first match in the document would never take the click.
         const repairTarget = loaded && panelDocument() ? await openDeleteTarget(loaded, 'item') : null;
         if (repairTarget && (await hitInOpenDetail(event, repairTarget, 'itemx2-repair-one'))) {
-          const index = rootPageItems(loaded).findIndex((item) => item.id === repairTarget.entity.id);
           try {
             const refreshed = await repairOneItem(loaded, repairTarget.entity.id);
-            const detail = await queryMainClass(`itemx2-root-detail-body-${index}`);
+            const detail = repairTarget.bodyClass && (await queryMainClass(repairTarget.bodyClass));
             const item = refreshed?.snapshot?.registry?.items?.[repairTarget.entity.id];
             if (activeContextKey() === loaded.key && detail && item)
               await detail.setInnerHTML(itemDetailBodyHtml(item));
@@ -1700,10 +2035,25 @@ export async function installRootClickRouter(owner) {
         }
       }
       if (uiState.activeRootTab === 'skills' || uiState.activeRootTab === 'bestiary') {
+        const domain = uiState.activeRootTab === 'skills' ? 'skill' : 'monster';
+        const pageKey = domain === 'skill' ? 'rootSkillPage' : 'rootMonsterPage';
+        for (const [direction, className] of [
+          [-1, `itemx2-${domain}-page-prev`],
+          [1, `itemx2-${domain}-page-next`]
+        ]) {
+          if (!(await eventHitsMainClass(event, className))) continue;
+          const loaded = await cachedOrRebuildCurrent();
+          if (!loaded) return;
+          const { pageCount } = codexPage(loaded, domain);
+          const nextPage = Math.max(0, Math.min(pageCount - 1, uiState[pageKey] + direction));
+          if (nextPage === uiState[pageKey]) return;
+          uiState[pageKey] = nextPage;
+          await openRootInventory({ open: true, tab: uiState.activeRootTab, loaded });
+          return;
+        }
         const loaded = freshLoaded() || (await cachedOrRebuildCurrent());
         if (loaded && loaded.key === activeContextKey()) {
           await delay(0);
-          const domain = uiState.activeRootTab === 'skills' ? 'skill' : 'monster';
           if (await routeEntityDelete(event, loaded, domain)) return;
           if (await hydrateCheckedCodexDetail(domain, loaded)) return;
         }
@@ -1714,93 +2064,56 @@ export async function installRootClickRouter(owner) {
         if (await eventHitsMainClass(event, 'itemx2-manager-fold')) {
           const loaded = await cachedOrRebuildCurrent();
           if (loaded) {
-            const managedItems = itemsOf(loaded.snapshot).slice(0, 60);
+            for (const [direction, className] of [
+              [-1, 'itemx2-manager-page-prev'],
+              [1, 'itemx2-manager-page-next']
+            ]) {
+              if (!(await eventHitsMainClass(event, className))) continue;
+              const { pageCount } = managerLayout(loaded);
+              const nextPage = Math.max(0, Math.min(pageCount - 1, uiState.managerPage + direction));
+              if (nextPage === uiState.managerPage) return;
+              uiState.managerPage = nextPage;
+              uiState.managerDeleteArmed = '';
+              await patchManagerBody(loaded);
+              return;
+            }
+            const managedItems = managerLayout(loaded).page;
             const index = await managerRowIndexAtY(managedItems.length, event.clientY);
             if (index >= 0) {
               const target = managedItems[index];
               if (await eventHitsMainClass(event, `itemx2-manager-reroll-${index}`)) {
-                await openTextPrompt({
-                  title: `${t('ui-panel.014')} · ${target.name}`,
-                  note: t('ui-panel.040.3'),
-                  placeholder: t('ui-panel.040.4'),
-                  max: 1000,
-                  submitLabel: t('ui-panel.014'),
-                  tab: 'settings',
-                  onSubmit: async (note) => {
-                    setStatus(note ? t('ui-panel.017') : t('aux.019'));
-                    try {
-                      const itemEvent = await runItemModel('reroll', loaded, target, note);
-                      await commitManualEvents(loaded, [itemEvent], note ? t('ui-panel.015') : t('ui-panel.014'));
-                    } catch (error) {
-                      setStatus(t('ui-panel.013'));
-                      await notifyUser(`ITEMX: ${error.message || error}`, 'error');
-                    }
-                    await openRootInventory({ open: true, tab: 'settings' });
-                  }
-                });
+                uiState.managerDeleteArmed = '';
+                await promptItemReroll(loaded, target, 'settings');
                 return;
               }
               if (await eventHitsMainClass(event, `itemx2-manager-money-${index}`)) {
-                const marking = !Core.isCurrency(target);
-                const patch = (fields) => ({
-                  id: target.id,
-                  action: null,
-                  op: null,
-                  fields,
-                  quantity: null,
-                  destination: '',
-                  reason: 'manual_currency',
-                  slot: null,
-                  inputs: null,
-                  outputs: null,
-                  equip: null,
-                  unequip: null
-                });
-                const events = [{ kind: 'patch', patch: { ...patch({ currency: marking }), op: 'merge' } }];
-                // A lost pouch comes back as an empty wallet entry; the next
-                // `set` or `acquire` restores the balance.
-                if (marking && target.possession !== 'owned')
-                  events.push({ kind: 'patch', patch: { ...patch({ count: 0 }), action: 'set' } });
+                uiState.managerDeleteArmed = '';
+                await toggleItemCurrency(loaded, target, 'settings');
+                return;
+              }
+              if (await eventHitsMainClass(event, `itemx2-manager-remove-yes-${index}`)) {
+                uiState.managerDeleteArmed = '';
+                if (target.possession === 'removed') return;
+                const itemEvent = manualItemPatch(target.id, {}, { op: 'remove', reason: 'manual_remove' });
                 try {
-                  await commitManualEvents(
-                    loaded,
-                    events,
-                    marking ? t('ui-panel.money-mark') : t('ui-panel.money-unmark')
-                  );
+                  await commitManualEvents(loaded, [itemEvent], t('ui-panel.011'));
+                  await showRootFeedback(t('ui-panel.delete-done', target.name || target.id), 'success', 3000);
                 } catch (error) {
                   setStatus(t('ui-panel.010'));
                   await notifyUser(`ITEMX: ${error.message || error}`, 'error');
                 }
                 await openRootInventory({ open: true, tab: 'settings' });
+                return;
+              }
+              if (await eventHitsMainClass(event, `itemx2-manager-remove-no-${index}`)) {
+                uiState.managerDeleteArmed = '';
+                await patchManagerBody(loaded);
                 return;
               }
               if (await eventHitsMainClass(event, `itemx2-manager-remove-${index}`)) {
                 if (target.possession === 'removed') return;
-                if (!(await confirmUser(t('ui-panel.012', target.name)))) return;
-                const itemEvent = {
-                  kind: 'patch',
-                  patch: {
-                    id: target.id,
-                    action: null,
-                    op: 'remove',
-                    fields: {},
-                    quantity: null,
-                    destination: '',
-                    reason: 'manual_remove',
-                    slot: null,
-                    inputs: null,
-                    outputs: null,
-                    equip: null,
-                    unequip: null
-                  }
-                };
-                try {
-                  await commitManualEvents(loaded, [itemEvent], t('ui-panel.011'));
-                } catch (error) {
-                  setStatus(t('ui-panel.010'));
-                  await notifyUser(`ITEMX: ${error.message || error}`, 'error');
-                }
-                await openRootInventory({ open: true, tab: 'settings' });
+                uiState.managerDeleteArmed = uiState.managerDeleteArmed === target.id ? '' : target.id;
+                await patchManagerBody(loaded);
                 return;
               }
             }
@@ -1868,10 +2181,46 @@ export async function installRootClickRouter(owner) {
   uiState.rootClickBindings = [{ owner, type: 'click', id, capture: true }];
 }
 
+export async function reopenDrawerAfterModal(tab = uiState.activeRootTab) {
+  if (uiState.panelOpen) {
+    if (typeof document !== 'undefined') {
+      document.head.innerHTML = fallbackDocumentHead({ classic: effectsPack() === 'classic' });
+      document.body.innerHTML = '<div id="itemx2-root"></div>';
+    }
+    const loaded = await cachedOrRebuildCurrent();
+    if (loaded) {
+      loaded.enabled = await isEnabled(loaded.character);
+      Object.assign(loaded, await settingsFor(loaded.character));
+      loaded.displayOverride = hasDisplayOverride(loaded.character);
+      applyVisualSettings(loaded);
+      await drawInventory(loaded, tab);
+    }
+    await host().showContainer('fullscreen');
+    return;
+  }
+  try {
+    await host().hideContainer();
+  } catch {}
+  await openRootInventory({ open: true, tab });
+}
+
 export async function openRootInventory(options = {}) {
   if (uiState.panelOpen) {
+    if (typeof document !== 'undefined' && !document.querySelector('#itemx2-root')) {
+      document.head.innerHTML = fallbackDocumentHead({ classic: effectsPack() === 'classic' });
+      document.body.innerHTML = '<div id="itemx2-root"></div>';
+    }
     const loaded = options.loaded || (await cachedOrRebuildCurrent());
-    if (loaded) await drawInventory(loaded, options.tab || uiState.activeRootTab);
+    if (loaded) {
+      loaded.enabled = await isEnabled(loaded.character);
+      Object.assign(loaded, await settingsFor(loaded.character));
+      loaded.displayOverride = hasDisplayOverride(loaded.character);
+      applyVisualSettings(loaded);
+      await drawInventory(loaded, options.tab || uiState.activeRootTab);
+    }
+    try {
+      await host().showContainer('fullscreen');
+    } catch {}
     return;
   }
   return openRootInventoryNow(options);
@@ -1890,6 +2239,9 @@ export async function openRootInventoryNow({ open = true, tab = 'inventory', loa
     if (activeContextKey() && activeContextKey() !== loaded.key) return;
     loaded.enabled = await isEnabled(loaded.character);
     Object.assign(loaded, await settingsFor(loaded.character));
+    loaded.displayOverride = hasDisplayOverride(loaded.character);
+    applyVisualSettings(loaded);
+    await syncMainEffectsState();
     // The list only needs 96px thumbnails; the detail view loads the full portrait on open.
     loaded.portraits = {};
     loaded.portraitThumbs =
@@ -1957,14 +2309,47 @@ export async function openRootInventoryNow({ open = true, tab = 'inventory', loa
 
 export function matches(item) {
   const q = uiState.query.trim().toLocaleLowerCase();
-  return (
-    !q ||
-    [item.name, item.id, item.itemType, item.displayRarity, item.affinity, item.affinity2, item.school, item.kind].some(
-      (value) =>
-        String(value || '')
-          .toLowerCase()
-          .includes(q)
-    )
+  if (!q) return true;
+  const hay = [
+    item.name,
+    item.id,
+    item.itemType,
+    item.displayRarity,
+    item.rarity,
+    Renderer.own(Renderer.rarityLabels, item.rarity),
+    item.affinity,
+    Renderer.own(Renderer.affinities, item.affinity)?.name,
+    item.affinity2,
+    Renderer.own(Renderer.affinities, item.affinity2)?.name,
+    item.theme,
+    Renderer.own(Renderer.crafts, item.theme)?.name,
+    item.condition,
+    Renderer.own(Renderer.conditionLabels, item.condition),
+    item.school,
+    item.kind,
+    item.rank,
+    item.threat,
+    item.relation,
+    item.relation ? relationLabel(item.relation) : '',
+    item.status,
+    item.trivia,
+    item.description,
+    item.outcome,
+    item.growth
+  ];
+  for (const list of [item.effects, item.augments, item.moves, item.aliases, item.weaknesses, item.resistances]) {
+    if (!Array.isArray(list)) continue;
+    for (const one of list) {
+      if (typeof one === 'string') hay.push(one);
+      else if (one && typeof one === 'object') {
+        hay.push(one.name, one.desc, one.description);
+      }
+    }
+  }
+  return hay.some((value) =>
+    String(value || '')
+      .toLocaleLowerCase()
+      .includes(q)
   );
 }
 
@@ -2008,14 +2393,16 @@ export async function openInventory(tab = 'inventory') {
   uiState.panelOpen = true;
   uiState.activeRootTab = tab;
   try {
-    // The stock API has one container mode. The fallback panel is bounded by
-    // its own stylesheet inside that fullscreen iframe.
-    document.head.innerHTML = fallbackDocumentHead();
-    document.body.innerHTML = '<div id="itemx2-root"></div>';
     const loaded = await rebuildCurrent();
     if (!loaded) throw new Error('No active chat context');
     loaded.enabled = await isEnabled(loaded.character);
     Object.assign(loaded, await settingsFor(loaded.character));
+    loaded.displayOverride = hasDisplayOverride(loaded.character);
+    applyVisualSettings(loaded);
+    // The stock API has one container mode. The fallback panel is bounded by
+    // its own stylesheet inside that fullscreen iframe.
+    document.head.innerHTML = fallbackDocumentHead({ classic: effectsPack() === 'classic' });
+    document.body.innerHTML = '<div id="itemx2-root"></div>';
     await drawInventory(loaded, tab);
     await host().showContainer('fullscreen');
     const panel = document.querySelector('.itemx-panel');
@@ -2031,16 +2418,34 @@ export async function openInventory(tab = 'inventory') {
 }
 
 export async function syncRootFontScale(value) {
+  const scale = FONT_SCALES.includes(value) ? value : 'small';
   const root = uiState.rootDrawer;
-  if (!root) return;
-  for (const scale of FONT_SCALES) {
+  if (root) {
+    for (const one of FONT_SCALES) {
+      try {
+        await root.removeClass(`x-risu-itemx2-font-${one}`);
+      } catch {}
+    }
     try {
-      await root.removeClass(`x-risu-itemx2-font-${scale}`);
+      await root.addClass(`x-risu-itemx2-font-${scale}`);
     } catch {}
   }
-  try {
-    await root.addClass(`x-risu-itemx2-font-${FONT_SCALES.includes(value) ? value : 'small'}`);
-  } catch {}
+  if (mainDoc()) {
+    try {
+      const body = await mainDoc().querySelector('body');
+      if (body) {
+        for (const one of FONT_SCALES) await body.removeClass(BODY_CLASS.font(one));
+        if (scale !== 'small') await body.addClass(BODY_CLASS.font(scale));
+      }
+    } catch {}
+  }
+  if (uiState.panelOpen && typeof document !== 'undefined') {
+    const frame = document.querySelector('#itemx2-root');
+    if (frame) {
+      for (const one of FONT_SCALES) frame.classList.remove(`itemx2-font-${one}`);
+      frame.classList.add(`itemx2-font-${scale}`);
+    }
+  }
 }
 
 // The host can rebuild its body and drop our drawer. With a mutation observer

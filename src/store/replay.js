@@ -431,7 +431,13 @@ export function restampEntries(chat, doc, from) {
   // Only the newest entries are kept; the first one computed still replays,
   // and so freezes, every card before it.
   const views = new Map();
-  for (const index of stamped.slice(-ENTRY_LIMIT)) {
+  // A rebuild base is the only grounding a partly loaded chat has for the
+  // cards after `first`: its entry is computed even when more than
+  // ENTRY_LIMIT cards follow, so the later ones fold on top of it.
+  let computed = stamped.slice(-ENTRY_LIMIT);
+  if (rebuild && stamped[0] === first && computed[0] !== first)
+    computed = [first, ...stamped.slice(-(ENTRY_LIMIT - 1))];
+  for (const index of computed) {
     const folded =
       rebuild && index === first
         ? fold(chat, next, { upTo: index, from: { ...rebuild, index } })
