@@ -16,7 +16,7 @@ import {
 import { host } from './host.js';
 import { t } from './i18n.js';
 import { delay, dispatch, entry, fail, log, workQueue } from './kernel.js';
-import { rebuildCurrent } from './ledger.js';
+import { clearReplayCaches, rebuildCurrent } from './ledger.js';
 import {
   afterRequest,
   armCatchUpWatchdog,
@@ -123,7 +123,7 @@ function wireEvents() {
   on('output-committed', (chat) => commitEventBursts(chat));
   on('chat-synced', async (loaded) => {
     if (loaded) commitEventBursts(loaded.chat);
-    await ensureRootInventory();
+    await ensureRootInventory(loaded);
   });
   on('data-reset', () => {
     workQueue.remember('render', '');
@@ -170,8 +170,7 @@ async function recoverAfterBrowserResume() {
     forgetCharacter();
     invalidateLoaded();
     await installMainStyle();
-    await rebuildCurrent();
-    await ensureRootInventory();
+    await ensureRootInventory(await rebuildCurrent());
     backgrounded = false;
   } catch (error) {
     fail('browser resume recovery', error);
@@ -217,6 +216,7 @@ function removeBrowserResumeHandlers() {
 // drops none of our hooks, UI parts or main-document nodes itself.
 async function unload() {
   markUnloading();
+  clearReplayCaches();
   endOutputWindow();
   setOutputWindowSink(null);
   const quiet = (work) =>
@@ -270,8 +270,8 @@ export async function start() {
         await updateRootLoading(t('runtime.006'));
         connected = await installPipelineHooks();
         await updateRootLoading(t('runtime.005'));
-        await rebuildCurrent(initial);
-        if (styled) await openRootInventory({ open: false });
+        const loaded = await rebuildCurrent(initial);
+        if (styled) await openRootInventory({ open: false, loaded });
         void dispatch('update', checkForUpdate);
       } else {
         setStatus(t('runtime.004'));

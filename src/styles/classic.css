@@ -951,7 +951,12 @@
     0 100%
   );
 }
-.ixp-cfx.motion-off * {
+.ixp-cfx.motion-off,
+.ixp-cfx.motion-off::before,
+.ixp-cfx.motion-off::after,
+.ixp-cfx.motion-off *,
+.ixp-cfx.motion-off *::before,
+.ixp-cfx.motion-off *::after {
   animation: none !important;
 }
 .ixp-cfx.condition-cursed .itemx-cond {

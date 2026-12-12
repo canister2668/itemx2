@@ -368,3 +368,17 @@
     animation: none !important;
   }
 }
+
+/* Include both card packs, including animated pseudo-elements. */
+.itemx2-root-drawer:not(.itemx2-is-open) .itemx2-root-panel *,
+.itemx2-root-drawer:not(.itemx2-is-open) .itemx2-root-panel *::before,
+.itemx2-root-drawer:not(.itemx2-is-open) .itemx2-root-panel *::after {
+  animation-play-state: paused !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  :is(.ixp, .ixp-cfx, .ixp *, .ixp-cfx *),
+  :is(.ixp, .ixp-cfx, .ixp *, .ixp-cfx *)::before,
+  :is(.ixp, .ixp-cfx, .ixp *, .ixp-cfx *)::after {
+    animation: none !important;
+  }
+}

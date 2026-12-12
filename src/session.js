@@ -9,6 +9,8 @@ let latestKeys = new Set();
 // Events parsed from model output whose anchors are not committed yet, keyed
 // by anchor key. The display hook renders them until the commit folds them in.
 const pending = new Map();
+let pendingVersion = 0;
+export const pendingRevision = () => pendingVersion;
 const PENDING_LIMIT = 64;
 
 export const activeContextKey = () => activeKey;
@@ -51,6 +53,7 @@ export function setLatestKeys(keys) {
 }
 
 export function addPending(key, record) {
+  pendingVersion += 1;
   pending.delete(key);
   pending.set(key, { ...record, at: Date.now() });
   while (pending.size > PENDING_LIMIT) pending.delete(pending.keys().next().value);
@@ -65,7 +68,7 @@ export function setPendingOwner(keys, owner) {
 }
 export const pendingEntries = (chatKey) => [...pending].filter(([, record]) => record.chatKey === chatKey);
 export function dropPending(keys) {
-  for (const key of keys) pending.delete(key);
+  for (const key of keys) if (pending.delete(key)) pendingVersion += 1;
 }
 
 export function resetSession(key = '') {
@@ -74,4 +77,5 @@ export function resetSession(key = '') {
   generation += 1;
   latestKeys = new Set();
   pending.clear();
+  pendingVersion += 1;
 }

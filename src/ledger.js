@@ -20,6 +20,7 @@ import {
   invalidateLoaded,
   pendingEntries,
   pendingRecord,
+  pendingRevision,
   setLatestKeys,
   storeLoaded,
   updateCachedChat
@@ -28,6 +29,7 @@ import { changeSettings, settingsFor } from './settings.js';
 import { setStatus } from './status.js';
 import {
   anchorKeys,
+  clearMessageKeyCache,
   countOldMarkers,
   hasAnchor,
   messageKeys,
@@ -52,13 +54,43 @@ function hashDocument(raw) {
   if (documentHash.raw !== text) documentHash = { raw: text, hash: Core.fnv1a(text) };
   return documentHash.hash;
 }
+// Stock snapshots have no message revision. Validate every position for
+// arbitrary past edits, but only encode and hash from the first changed block.
+// Keep the exact original FNV stream, including delimiters, for write guards.
+const BLOCK = 128;
+const checkpoints = [];
+export function clearReplayCaches() {
+  clearMessageKeyCache();
+  checkpoints.length = 0;
+  documentHash = { raw: null, hash: '' };
+  displayMisses = { at: '', keys: new Set() };
+}
 export function replayFingerprint(chat) {
-  const parts = [hashDocument(chat?.scriptstate?.[DOCUMENT_KEY])];
-  for (const message of chat?.message || []) {
-    const keys = messageKeys(message);
-    parts.push(keys.length ? `${messageId(message)}:${keys.join(',')}` : messageId(message));
+  const messages = chat?.message || [];
+  let hash = Core.fnv1a(hashDocument(chat?.scriptstate?.[DOCUMENT_KEY]));
+  let block = 0;
+  for (let start = 0; start < messages.length; start += BLOCK, block++) {
+    const end = Math.min(messages.length, start + BLOCK);
+    const prior = checkpoints[block];
+    let same = prior?.seed === hash && prior.parts.length === end - start;
+    let parts = same ? prior.parts : [];
+    for (let i = start; i < end; i++) {
+      const id = messageId(messages[i]);
+      const keys = messageKeys(messages[i]);
+      const part = keys.length ? id + ':' + keys.join(',') : id;
+      if (same && parts[i - start] === part) continue;
+      if (same) parts = parts.slice(0, i - start);
+      same = false;
+      parts.push(part);
+    }
+    if (!same) {
+      const next = Core.fnv1a('|' + parts.join('|'), Number.parseInt(hash, 16));
+      checkpoints[block] = { seed: hash, parts, hash: next };
+    }
+    hash = checkpoints[block].hash;
   }
-  return Core.fnv1a(parts.join('|'));
+  checkpoints.length = block;
+  return hash;
 }
 
 // A read-only projection of `ctx.chat`: the fold of its loaded messages from
@@ -87,6 +119,7 @@ export function project(ctx, settings = {}) {
     turn: folded.turn,
     grounded: folded.grounded,
     lorebookSourceFingerprint: encounterRegistryFingerprint(codexBase),
+    pendingRevision: pendingRevision(),
     replayFingerprint: replayFingerprint(ctx.chat)
   };
 }
@@ -196,7 +229,11 @@ export async function cachedOrRebuildCurrent() {
   const active = await context();
   if (!active) return null;
   const cached = freshLoaded();
-  if (cached?.key === active.key && cached.replayFingerprint === replayFingerprint(active.chat)) {
+  if (
+    cached?.key === active.key &&
+    cached.pendingRevision === pendingRevision() &&
+    cached.replayFingerprint === replayFingerprint(active.chat)
+  ) {
     cached.chat = active.chat;
     return cached;
   }

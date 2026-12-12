@@ -24,19 +24,52 @@ export function anchorKeys(text) {
 // the keys of every loaded message; a long chat must not regex-scan all of
 // its text each time. A hit costs one string comparison (a pointer check when
 // the host hands back the same string).
-const KEY_CACHE_LIMIT = 4096;
+// Object hits do not retain a released chat. The second tier handles the
+// fresh message objects returned by the bridge. Bound both rows and text.
+// Evict a random slot so a sequential scan cannot evict its own next hit.
+let byMessage = new WeakMap();
 const keyCache = new Map();
+const slots = [];
+const MAX_ROWS = 16384;
+const MAX_CHARS = 16 * 1024 * 1024;
+let characters = 0;
+export function clearMessageKeyCache() {
+  byMessage = new WeakMap();
+  keyCache.clear();
+  slots.length = 0;
+  characters = 0;
+}
+function evict(index) {
+  const id = slots[index];
+  characters -= keyCache.get(id).text.length;
+  keyCache.delete(id);
+  const last = slots.pop();
+  if (index < slots.length) {
+    slots[index] = last;
+    keyCache.get(last).index = index;
+  }
+}
 export function messageKeys(message) {
   const text = Core.messageText(message);
-  const id = typeof message?.chatId === 'string' ? message.chatId : '';
-  if (!id) return anchorKeys(text);
-  const hit = keyCache.get(id);
-  if (hit && hit.text === text) return hit.keys;
-  const keys = anchorKeys(text);
-  keyCache.delete(id);
-  keyCache.set(id, { text, keys });
-  if (keyCache.size > KEY_CACHE_LIMIT) keyCache.delete(keyCache.keys().next().value);
-  return keys;
+  if (!message || typeof message !== 'object') return anchorKeys(text);
+  const local = byMessage.get(message);
+  if (local?.text === text) return local.keys;
+  const id = typeof message.chatId === 'string' ? message.chatId : '';
+  let entry = id && keyCache.get(id);
+  if (entry?.text !== text) {
+    if (entry) evict(entry.index);
+    entry = { text, keys: anchorKeys(text) };
+    if (id && text.length <= MAX_CHARS) {
+      while (slots.length >= MAX_ROWS || characters + text.length > MAX_CHARS)
+        evict(Math.floor(Math.random() * slots.length));
+      entry.index = slots.length;
+      slots.push(id);
+      keyCache.set(id, entry);
+      characters += text.length;
+    }
+  }
+  byMessage.set(message, entry);
+  return entry.keys;
 }
 
 const tidy = (text) => text.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n');

@@ -2,7 +2,7 @@ import { auxLast, auxRunning } from '../aux.js';
 import { hookState, permission } from '../connection.js';
 import { t } from '../i18n.js';
 import { fail, workQueue } from '../kernel.js';
-import { openRootInventory } from './panel.js';
+import { invalidatePanelBody, openRootInventory } from './panel.js';
 import { mainDoc } from './style.js';
 import { panelDocument } from './surface.js';
 import { uiState } from './view-state.js';
@@ -75,6 +75,7 @@ export async function updateConnectionUi() {
 // the control turns into a bare pill that shows nothing while on, because the
 // on state paints text transparent. Patch the state only and leave the knob.
 export async function updateRootSwitch(selector, on, onClass = 'x-risu-itemx2-setting-on') {
+  invalidatePanelBody();
   const control = await findRootControl(selector);
   if (!control) return repaintRootFallback();
   if (on) await control.addClass(onClass);
@@ -100,6 +101,7 @@ export async function updateHostSwitchAria(control, selector, on) {
 }
 
 export async function updateRootSegment(group, values, current) {
+  invalidatePanelBody();
   let patched = false;
   for (const value of values) {
     const button = await findRootControl(`.x-risu-itemx2-seg-${group}-${value}`);
@@ -114,6 +116,7 @@ export async function updateRootSegment(group, values, current) {
 // 도메인 카드는 스위치가 아니다. 자식 <i> 가 노브가 아니라 상태 글자라서
 // 여기서만 글자를 갱신한다. 이 둘을 한 함수로 합치면 언젠가 노브를 지운다.
 export async function updateRootDomainCard(selector, on, label) {
+  invalidatePanelBody();
   const card = await findRootControl(selector);
   if (!card) return repaintRootFallback();
   if (on) await card.addClass('x-risu-itemx2-setting-on');
@@ -147,6 +150,7 @@ export async function repaintRootFallback() {
 }
 
 export async function updateRootSettingButton(selector, label, enabled = null) {
+  invalidatePanelBody();
   const button = await findRootControl(selector);
   if (!button) return;
   await button.setTextContent(label);

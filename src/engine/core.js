@@ -353,8 +353,8 @@ const esc = (value) =>
 // TextEncoder per call and walking the bytes through the iterator protocol
 // adds avoidable allocations on every replay check.
 const fnvEncoder = new TextEncoder();
-const fnv1a = (value) => {
-  let h = 0x811c9dc5;
+const fnv1a = (value, seed = 0x811c9dc5) => {
+  let h = seed;
   const bytes = fnvEncoder.encode(String(value));
   for (let i = 0; i < bytes.length; i += 1) {
     h ^= bytes[i];

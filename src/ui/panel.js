@@ -15,6 +15,7 @@ import { debugRecord, delay, dispatch, entry, fail, log, phaseReport, workQueue 
 import {
   anchorPayload,
   cachedOrRebuildCurrent,
+  clearReplayCaches,
   commitManualEvents,
   presentationRecord,
   rebuildCurrent,
@@ -44,6 +45,7 @@ import {
   currentLatestKeys,
   freshLoaded,
   invalidateLoaded,
+  pendingRevision,
   setActiveContextKey,
   setLatestKeys
 } from '../session.js';
@@ -66,8 +68,7 @@ import {
   flushEventBursts,
   forgetBodyEffectOwner,
   installBodyEffectGovernor,
-  resetScrollEffects,
-  syncMainEffectsState
+  resetScrollEffects
 } from './presentation.js';
 import {
   SETTINGS_SKINS,
@@ -98,13 +99,22 @@ import { checkForUpdate } from '../update-check.js';
 
 // Rendered item / codex detail bodies, keyed by content.
 const detailHtmlCache = createLru(60);
+const tileCache = createLru(64);
 let hostObserver = null;
+// The projection can advance before the drawer receives its commit notification.
+let drawn = null;
+let historyMarkup = null;
+let frameDrawn = null;
+let managerMarkup = null;
+const historyCache = new WeakMap();
+const managerCache = new WeakMap();
 let hostSettingsCache = { at: 0, visible: false };
 
 export const detailHtmlCacheSize = () => detailHtmlCache.size;
 
 export function clearDetailHtmlCache() {
   detailHtmlCache.clear();
+  tileCache.clear();
 }
 
 export async function disconnectHostObserver() {
@@ -269,7 +279,13 @@ export function codexPage(loaded, domain) {
 }
 
 export function managerLayout(loaded) {
-  const all = itemsOf(loaded?.snapshot);
+  const cached = managerCache.get(loaded);
+  const all =
+    cached && cached.snapshot === loaded.snapshot && cached.replay === loaded.replayFingerprint
+      ? cached.all
+      : itemsOf(loaded?.snapshot);
+  if (loaded?.replayFingerprint && cached?.all !== all)
+    managerCache.set(loaded, { snapshot: loaded.snapshot, replay: loaded.replayFingerprint, all });
   const pageCount = Math.max(1, Math.ceil(all.length / MANAGER_PAGE_SIZE));
   uiState.managerPage = Math.max(0, Math.min(pageCount - 1, uiState.managerPage));
   const start = uiState.managerPage * MANAGER_PAGE_SIZE;
@@ -668,6 +684,10 @@ export async function removeRootDrawer() {
       fail('remove duplicate root drawers', error);
     }
   }
+  drawn = null;
+  badgeCountDrawn = null;
+  historyMarkup = managerMarkup = null;
+  badgeDeltaDrawn = null;
   uiState.rootDrawer = null;
   uiState.rootOpen = false;
   workQueue.remember('render', '');
@@ -775,7 +795,7 @@ export function scheduleHostDomSync(delayMs = 320, { light = false } = {}) {
       try {
         if (await deferForOutput()) return;
         await installBodyEffectGovernor();
-        if (!light || uiState.rootOpen) await ensureRootInventory();
+        if (!light || uiState.rootOpen) await checkHostInventory();
         await syncHostSettingsVisibility();
         await flushEventBursts();
       } catch (error) {
@@ -897,6 +917,27 @@ export async function syncHostSettingsVisibility() {
   }
 }
 
+// In-place edits change the DOM without recomputing its original markup.
+export function invalidatePanelBody() {
+  const current = uiState.panelOpen ? frameDrawn : drawn;
+  if (current) {
+    current.body = null;
+    current.menu = null;
+  }
+  if (!uiState.panelOpen) workQueue.forget('render');
+}
+function disarmPanel() {
+  if (uiState.cleanupArmed || uiState.storageCleanupArmed || uiState.managerDeleteArmed || deleteArmed) {
+    invalidatePanelBody();
+    managerMarkup = null;
+    forgetDetailBodies();
+  }
+  uiState.cleanupArmed = false;
+  uiState.storageCleanupArmed = false;
+  uiState.managerDeleteArmed = '';
+  deleteArmed = '';
+}
+
 export async function setRootOpen(open) {
   if (uiState.panelOpen) {
     if (!open) {
@@ -918,10 +959,7 @@ export async function setRootOpen(open) {
       await uiState.rootDrawer.removeClass('x-risu-itemx2-is-open');
       uiState.rootOpen = false;
       // A pending yes / no question does not survive closing the drawer.
-      uiState.cleanupArmed = false;
-      uiState.storageCleanupArmed = false;
-      uiState.managerDeleteArmed = '';
-      deleteArmed = '';
+      disarmPanel();
       uiState.allowDrawerOverSettings = false;
       invalidateHostSettingsVisibility();
       await syncHostSettingsVisibility();
@@ -936,6 +974,13 @@ export async function setRootOpen(open) {
 export async function resetRuntimeForContext(active) {
   const nextKey = active?.key || '';
   if (activeContextKey() === nextKey) return false;
+  disarmPanel();
+  const closeFrame = uiState.panelOpen;
+  uiState.panelOpen = false;
+  clearReplayCaches();
+  uiState.badgeDeltaSeen = '';
+  uiState.historyRows = [];
+  frameDrawn = null;
   setActiveContextKey(nextKey);
   resetPortraitContext();
   uiState.historyView = { open: false, key: nextKey, domain: 'item', filter: 'recent', selected: null, page: 0 };
@@ -950,7 +995,7 @@ export async function resetRuntimeForContext(active) {
   invalidateHostSettingsVisibility();
   invalidateLoaded();
   clearMarkerHtmlCache();
-  detailHtmlCache.clear();
+  clearDetailHtmlCache();
   workQueue.forget('catch-up');
   workQueue.forget('aux-settle');
   workQueue.remember('lorebook', '');
@@ -959,6 +1004,11 @@ export async function resetRuntimeForContext(active) {
   workQueue.clearTimer('legacyCommitTimer');
   endOutputWindow();
   outputDeferred = false;
+  if (closeFrame) {
+    try {
+      await host().hideContainer();
+    } catch {}
+  }
   await resetScrollEffects();
   forgetBodyEffectOwner();
   setLatestKeys([]);
@@ -1003,72 +1053,152 @@ export function flushDeferredOutputSync() {
   scheduleHostDomSync(180);
 }
 
-export async function ensureRootInventory() {
-  if (isUnloading() || scrollActive()) return;
-  if (await deferForOutput()) return;
-  return ensureRootInventoryNow();
+// Passive checks share a bounded trailing read. A user action, commit or
+// change of indexes bypasses this limit. Same-slot edits still get a full read.
+function scheduleRecheck(ms) {
+  if (!isUnloading())
+    workQueue.schedule(
+      'remountTimerTrailing',
+      () => ensureRootInventory(),
+      ms,
+      false,
+      () => !scrollActive()
+    );
 }
 
-export async function ensureRootInventoryNow() {
+export async function checkHostInventory() {
+  const remaining = (uiState.rootOpen ? 1500 : 4000) - workQueue.age('remount');
+  if (remaining > 0 && uiState.rootDrawer && freshLoaded() && !(await contextMoved())) {
+    if (!workQueue.hasTimer('remountTimerTrailing')) scheduleRecheck(remaining);
+    return;
+  }
+  return ensureRootInventory();
+}
+
+export async function ensureRootInventory(projection = null) {
+  if (isUnloading() || scrollActive()) return;
+  if (await deferForOutput()) return;
+  return ensureRootInventoryNow(projection);
+}
+
+export async function ensureRootInventoryNow(projection = null) {
   if (uiState.backupOpen) return;
   if (scrollActive()) return;
+  workQueue.clearTimer('remountTimerTrailing');
   workQueue.remember('remount', 'checked');
-  const active = await context();
+  const generation = currentGeneration();
+  // Commit notifications own a just-built snapshot. Reuse only while the
+  // projection and both host indexes still refer to this chat.
+  const reuse =
+    projection &&
+    projection === freshLoaded() &&
+    !(await contextMoved()) &&
+    projection === freshLoaded() &&
+    projection.pendingRevision === pendingRevision();
+  const active = reuse ? projection : await context();
+  // A deleted chat can be replaced under identical indexes. Verify the ID
+  // independently of observer traffic, coalescing bursts of notifications.
+  if (reuse) scheduleRecheck(80);
+  if (generation !== currentGeneration()) return scheduleRecheck(80);
   const contextChanged = await resetRuntimeForContext(active);
+  const expected = generation + Number(contextChanged);
+  const stale = () => active?.key !== activeContextKey() || expected !== currentGeneration();
   if (!active) {
     setStatus(t('runtime.004'));
     return;
   }
-  const cached = cachedLoaded();
-  const replayChanged =
-    !contextChanged && cached?.key === active.key && cached.replayFingerprint !== replayFingerprint(active.chat);
-
-  if (!contextChanged && (auxActive() > 0 || workQueue.recent('host-settling', 1200) === active.key)) return;
+  if (!contextChanged && (auxActive() > 0 || (!reuse && workQueue.recent('host-settling', 1200) === active.key))) {
+    if (uiState.rootDrawer && !auxActive()) scheduleRecheck(1200);
+    return;
+  }
 
   try {
     if (!hookState('output') || !hookState('display') || !hookState('before') || !hookState('after'))
       await installPipelineHooks();
     if (contextChanged) {
       if (!mainDoc() && !(await installMainStyle())) return;
-      const loaded = await rebuildCurrent();
-      if (loaded) await openRootInventory({ open: false, loaded });
+      if (stale()) return scheduleRecheck(80);
+      const loaded = await rebuildCurrent(active);
+      if (stale() || !loaded || loaded !== freshLoaded()) return scheduleRecheck(80);
+      await openRootInventory({ open: false, loaded });
       void dispatch('update', checkForUpdate);
       return;
     }
-    if (!mainDoc() && !(await installMainStyle())) return;
-    let drawerAttached = false;
-    if (uiState.rootDrawer) {
-      try {
-        drawerAttached = Boolean(await uiState.rootDrawer.getParent());
-      } catch {
-        uiState.rootDrawer = null;
-      }
-    }
-    if (!drawerAttached) {
-      const safeMounted = await mainDoc().querySelectorAll('[x-itemx2-drawer="owner"]');
-      const mounted = await host().unwarpSafeArray(safeMounted);
-      if (mounted.length === 1) {
-        uiState.rootDrawer = mounted[0];
-        uiState.rootOpen = Boolean(await uiState.rootDrawer.matches('.x-risu-itemx2-is-open'));
-        await installRootClickRouter(uiState.rootDrawer);
-      } else {
-        await removeRootClickRouter();
-        uiState.rootDrawer = null;
-        await openRootInventory({ open: false });
-        return;
-      }
-    }
-    await ensureMainStyleAttached();
-    if (replayChanged) {
-      const loaded = await rebuildCurrent();
-      if (loaded) {
-        let open = false;
+    if (!uiState.panelOpen) {
+      if (!mainDoc() && !(await installMainStyle())) return;
+      let drawerAttached = false;
+      if (uiState.rootDrawer) {
         try {
-          open = Boolean(await uiState.rootDrawer?.matches('.x-risu-itemx2-is-open'));
-        } catch {}
-        await openRootInventory({ open, loaded, tab: uiState.activeRootTab });
+          drawerAttached = Boolean(await uiState.rootDrawer.getParent());
+        } catch {
+          uiState.rootDrawer = null;
+        }
       }
+      if (!drawerAttached) {
+        const safeMounted = await mainDoc().querySelectorAll('[x-itemx2-drawer="owner"]');
+        const mounted = await host().unwarpSafeArray(safeMounted);
+        if (mounted.length === 1) {
+          uiState.rootDrawer = mounted[0];
+          uiState.rootOpen = Boolean(await uiState.rootDrawer.matches('.x-risu-itemx2-is-open'));
+          await installRootClickRouter(uiState.rootDrawer);
+        } else {
+          await removeRootClickRouter();
+          uiState.rootDrawer = null;
+          await openRootInventory({ open: false });
+          return;
+        }
+      }
+      await ensureMainStyleAttached();
     }
+    if (stale()) return scheduleRecheck(80);
+    const cached = freshLoaded();
+    const loaded =
+      cached?.key === active.key &&
+      cached.pendingRevision === pendingRevision() &&
+      (cached === active || cached.replayFingerprint === replayFingerprint(active.chat))
+        ? cached
+        : await rebuildCurrent(active);
+    if (!loaded || loaded !== freshLoaded()) return scheduleRecheck(80);
+    if (mainDoc() && uiState.rootDrawer) await syncBadgeCount(loaded);
+    // A closed drawer keeps its existing panel until the next explicit open.
+    // refreshLatest already notifies the badge independently.
+    if (!uiState.rootOpen || uiState.backupOpen) return;
+    const inFrame = uiState.panelOpen;
+    const last = inFrame ? frameDrawn : drawn;
+    if (inFrame && (typeof document === 'undefined' || !document.querySelector('#itemx2-root'))) return;
+    loaded.displayOverride = hasDisplayOverride(loaded.character);
+    if (
+      last &&
+      (inFrame || last.owner === uiState.rootDrawer) &&
+      last.key === loaded.key &&
+      last.replay === viewRevision(loaded)
+    )
+      return;
+    const tab = uiState.activeRootTab;
+    if (tab === 'bestiary' && loaded.encountersEnabled)
+      loaded.portraitThumbs = await loadCodexPortraits(
+        loaded.character,
+        loaded.chat,
+        loaded.codexSnapshot,
+        loaded,
+        true
+      );
+    if (stale() || loaded !== freshLoaded()) return scheduleRecheck(80);
+    if (tab !== uiState.activeRootTab || !uiState.rootOpen || inFrame !== uiState.panelOpen) return;
+    if (inFrame) {
+      await drawInventory(loaded, tab);
+      await syncBadgeDelta({ seen: true });
+      return;
+    }
+    const parts = rootInventoryParts(loaded, true, tab);
+    if (!(await updateRootRegions(parts, loaded))) {
+      await openRootInventory({ open: true, loaded, tab });
+      return;
+    }
+    if (stale() || loaded !== freshLoaded()) return scheduleRecheck(80);
+    rememberDrawer(loaded, parts);
+    await syncBadgeDelta({ seen: true });
+    await drawRootHistory(loaded);
   } catch (error) {
     fail('root remount', error);
   }
@@ -1165,6 +1295,22 @@ export function latestItemDelta() {
 }
 
 export let badgeDeltaDrawn = null;
+let badgeCountDrawn = null;
+// Pending records can change either fold without changing stored anchors.
+const viewRevision = (loaded) =>
+  [loaded.replayFingerprint, loaded.snapshot?.fingerprint, loaded.codexSnapshot?.fingerprint].join(':');
+const ownedCount = (loaded) => itemsOf(loaded.snapshot).filter((item) => item.possession === 'owned').length;
+
+async function syncBadgeCount(loaded) {
+  if (badgeCountDrawn?.owner === uiState.rootDrawer && badgeCountDrawn.replay === viewRevision(loaded)) return;
+  const count = ownedCount(loaded);
+  if (badgeCountDrawn?.owner !== uiState.rootDrawer || count !== badgeCountDrawn.count) {
+    const number = await mainDoc().querySelector('.x-risu-itemx2-badge-foot b');
+    if (!number) return;
+    await number.setTextContent(String(count));
+  }
+  badgeCountDrawn = { owner: uiState.rootDrawer, replay: viewRevision(loaded), count };
+}
 
 export function badgeDeltaHtml() {
   const { gained, lost, signature } = latestItemDelta();
@@ -1179,7 +1325,8 @@ export async function syncBadgeDelta({ seen = false } = {}) {
   if (html === badgeDeltaDrawn) return;
   try {
     const mid = await mainDoc().querySelector('.x-risu-itemx2-badge-mid');
-    if (mid) await mid.setInnerHTML(html);
+    if (!mid) return;
+    await mid.setInnerHTML(html);
     badgeDeltaDrawn = html;
   } catch (error) {
     debugRecord('badge delta', error?.message || String(error));
@@ -1187,7 +1334,7 @@ export async function syncBadgeDelta({ seen = false } = {}) {
 }
 
 export function rootBadgeHtml(loaded = null) {
-  const owned = loaded?.snapshot ? itemsOf(loaded.snapshot).filter((item) => item.possession === 'owned').length : null;
+  const owned = loaded?.snapshot ? ownedCount(loaded) : null;
   const update = updateState().available
     ? `<span class="itemx2-update-indicator" x-itemx2-update="${Core.esc(updateState().latest)}" aria-label="${t('ui-panel.update-available')}">↑</span>`
     : '';
@@ -1203,7 +1350,10 @@ export const updateLabelHtml = () =>
 // bot that does not want an item codex wants it off from the first message.
 // Leaving it on costs about 2,900 tokens of protocol on every request.
 export function panelMenuHtml(native = true, enabled = true) {
-  return `<div class="itemx2-panel-actions"><button class="itemx-ph-btn itemx2-sw-power itemx2-setting-toggle${enabled ? ' itemx2-power-on' : ''}" type="button" role="switch" aria-checked="${enabled ? 'true' : 'false'}" aria-label="${t('ui-panel.power')}" title="${t('ui-panel.power')}"></button><button class="itemx-ph-btn itemx2-search-open${uiState.query ? ' itemx2-search-active' : ''}" type="button" aria-label="${t('ui-panel.054.3')}" title="${t('ui-panel.054.3')}">🔍</button><button class="itemx-ph-btn itemx2-history-open" type="button" aria-label="${t('ui-panel.history-open')}" title="${t('ui-panel.history-open')}">${t('ui-panel.058.1')}</button><button class="itemx-ph-btn ${native ? 'itemx2-root-close' : ''}" type="button" aria-label="${t('ui-settings.138.2')}" title="${t('ui-settings.138.2')}">✕</button></div>`;
+  return `<div class="itemx2-panel-actions">${panelActions(native, enabled)}</div>`;
+}
+function panelActions(native, enabled) {
+  return `<button class="itemx-ph-btn itemx2-sw-power itemx2-setting-toggle${enabled ? ' itemx2-power-on' : ''}" type="button" role="switch" aria-checked="${enabled ? 'true' : 'false'}" aria-label="${t('ui-panel.power')}" title="${t('ui-panel.power')}"></button><button class="itemx-ph-btn itemx2-search-open${uiState.query ? ' itemx2-search-active' : ''}" type="button" aria-label="${t('ui-panel.054.3')}" title="${t('ui-panel.054.3')}">🔍</button><button class="itemx-ph-btn itemx2-history-open" type="button" aria-label="${t('ui-panel.history-open')}" title="${t('ui-panel.history-open')}">${t('ui-panel.058.1')}</button><button class="itemx-ph-btn ${native ? 'itemx2-root-close' : ''}" type="button" aria-label="${t('ui-settings.138.2')}" title="${t('ui-settings.138.2')}">✕</button>`;
 }
 
 export function historyDomain(tab) {
@@ -1212,7 +1362,27 @@ export function historyDomain(tab) {
 
 export function selectHistoryRows(loaded) {
   const view = uiState.historyView;
-  const rows = EntityHistory.entries(loaded, view.domain).filter((row) => row.closed);
+  const cached = historyCache.get(loaded);
+  const rows =
+    cached &&
+    cached.snapshot === loaded.snapshot &&
+    cached.codex === loaded.codexSnapshot &&
+    cached.prefs === loaded.prefs &&
+    cached.turn === loaded.turn &&
+    cached.domain === view.domain &&
+    cached.replay === loaded.replayFingerprint
+      ? cached.rows
+      : EntityHistory.entries(loaded, view.domain).filter((row) => row.closed);
+  if (loaded.replayFingerprint && rows !== cached?.rows)
+    historyCache.set(loaded, {
+      snapshot: loaded.snapshot,
+      codex: loaded.codexSnapshot,
+      prefs: loaded.prefs,
+      turn: loaded.turn,
+      domain: view.domain,
+      replay: loaded.replayFingerprint,
+      rows
+    });
   const selected = rows.find((row) => row.entity.id === view.selected);
   const visible = rows.filter((row) =>
     view.filter === 'kept'
@@ -1347,12 +1517,17 @@ export async function drawRootHistory(loaded) {
     return;
   }
   if (!pane) {
+    historyMarkup = null;
     pane = await panelDocument().createElement('section');
     await pane.addClass('x-risu-itemx2-history-pane');
     await body.appendChild(pane);
   }
   historyPaneMounted = true;
-  await pane.setInnerHTML(historyHtml(loaded));
+  const markup = historyHtml(loaded);
+  if (markup !== historyMarkup) {
+    await pane.setInnerHTML(markup);
+    historyMarkup = markup;
+  }
   await body.addClass('x-risu-itemx2-history-opened');
 }
 
@@ -1412,6 +1587,9 @@ export function searchControlsHtml() {
 
 function managerBodyInner(loaded) {
   const layout = managerLayout(loaded);
+  const cached = managerCache.get(loaded);
+  const key = JSON.stringify([uiState.managerPage, uiState.managerDeleteArmed]);
+  if (cached?.markupKey === key) return cached.markup;
   const rows =
     layout.page
       .map((item, index) => {
@@ -1429,13 +1607,20 @@ function managerBodyInner(loaded) {
     layout.pageCount > 1
       ? `<div class="itemx2-manager-pager"><span class="itemx2-root-pager"><button class="itemx2-manager-page-prev" type="button" ${uiState.managerPage === 0 ? 'disabled' : ''}>‹</button><b>${uiState.managerPage + 1} / ${layout.pageCount}</b><button class="itemx2-manager-page-next" type="button" ${uiState.managerPage >= layout.pageCount - 1 ? 'disabled' : ''}>›</button></span></div>`
       : '';
-  return `<p class="itemx2-manager-label">${t('ui-panel.040.3')}</p><div class="itemx2-manager-list">${rows}</div>${pager}<div class="itemx2-manager-create"><button class="itemx2-root-setting-button itemx2-manager-create-button" type="button">${t('ui-panel.040.7')}</button></div>`;
+  const markup = `<p class="itemx2-manager-label">${t('ui-panel.040.3')}</p><div class="itemx2-manager-list">${rows}</div>${pager}<div class="itemx2-manager-create"><button class="itemx2-root-setting-button itemx2-manager-create-button" type="button">${t('ui-panel.040.7')}</button></div>`;
+  if (cached) Object.assign(cached, { markupKey: key, markup });
+  return markup;
 }
 
 export async function patchManagerBody(loaded) {
   const body = await queryMainClass('itemx2-manager-body');
   if (!body) return false;
-  await body.setInnerHTML(managerBodyInner(loaded));
+  const next = managerBodyInner(loaded);
+  if (managerMarkup !== next) {
+    await body.setInnerHTML(next);
+    managerMarkup = next;
+    invalidatePanelBody();
+  }
   return true;
 }
 
@@ -1445,7 +1630,7 @@ export function rootInventoryParts(loaded, open = true, tab = 'inventory') {
       html: `${rootBadgeHtml(loaded)}<div class="itemx2-root-layer"><section class="itemx-panel itemx2-root-panel" aria-label="ITEMX"><div class="itemx2-tab-loading itemx2-open-loading" role="status" aria-live="polite"><i></i><strong>${t('ui-panel.053.1')}</strong><small>${t('ui-panel.053.2')}</small></div></section></div><div class="itemx2-feedback itemx2-host-feedback" role="status" aria-live="polite"></div>`
     };
   const layout = inventoryLayout(loaded);
-  const all = tab === 'settings' ? itemsOf(loaded.snapshot) : layout.items;
+  const all = tab === 'settings' ? managerLayout(loaded).all : layout.items;
   const pageCount = layout.pageCount;
   const pageStart = layout.start;
   const inventoryPage = tab === 'inventory' ? layout.page : [];
@@ -1505,14 +1690,21 @@ export function rootInventoryParts(loaded, open = true, tab = 'inventory') {
           )
           .join('')
       : '';
+  const tiles = [];
   const list =
     tab === 'inventory'
       ? (inventoryPage
           .map((item, index) => {
             const detailId = `itemx2-detail-${index}`;
-            const tile = Renderer.renderTile(item)
-              .replace(/^<button\b/, '<span')
-              .replace(/<\/button>$/, '</span>');
+            const source = JSON.stringify(item);
+            const tile =
+              tileCache.get(source) ??
+              tileCache.set(
+                source,
+                Renderer.renderTile(item)
+                  .replace(/^<button\b/, '<span')
+                  .replace(/<\/button>$/, '</span>')
+              );
             const classes = [
               index < layout.pinned && 'itemx2-root-money',
               item.possession === 'owned' && 'itemx2-match-owned',
@@ -1522,6 +1714,7 @@ export function rootInventoryParts(loaded, open = true, tab = 'inventory') {
             ]
               .filter(Boolean)
               .join(' ');
+            tiles.push({ id: item.id, classes, tile });
             return `<div class="itemx2-root-item ${classes}"><input class="itemx2-root-control itemx2-root-detail-choice" id="${detailId}" name="itemx2-detail" type="radio"><label class="itemx2-root-tile-label itemx2-root-tile-${index}" for="${detailId}">${tile}</label><div class="itemx2-root-detail itemx-body"><label class="itemx-back itemx2-root-back" for="itemx2-detail-none">${t('ui-panel.044.1')}</label><div class="itemx-detail itemx2-root-detail-body-${index}"><span class="itemx2-detail-loading">${t('ui-panel.048.1')}</span></div></div></div>`;
           })
           .join('') || `<div class="itemx2-root-empty">${t('ui-panel.043.1')}</div>`) + walletDetails
@@ -1582,7 +1775,11 @@ export function rootInventoryParts(loaded, open = true, tab = 'inventory') {
   return {
     header,
     nav: tabs,
+    menu: panelActions(true, enabled),
+    tab,
     body,
+    tiles,
+    shell: tiles.length ? body.replace(list, '') + walletDetails : null,
     html: `${controls}${rootBadgeHtml(loaded)}<div class="itemx2-root-layer"><section class="itemx-panel itemx2-root-panel" aria-label="ITEMX"><input class="itemx2-root-control" id="itemx2-detail-none" name="itemx2-detail" type="radio" checked><header class="itemx-ph"><span class="itemx-ph-text"><span class="itemx-ph-eyebrow">ITEMX · ${ITEMX_VERSION_LABEL}${updateLabelHtml()}</span><span class="itemx-ph-title">${Core.esc(loaded.character.name || t('ui-panel.023'))}</span><span class="itemx-ph-sub">${header}</span></span>${panelMenuHtml(true, enabled)}</header><nav class="itemx-main-tabs">${tabs}</nav><div class="itemx2-root-tab-body">${body}</div><div class="itemx2-feedback" role="status" aria-live="polite"></div></section></div><div class="itemx2-feedback itemx2-host-feedback" role="status" aria-live="polite"></div>`
   };
 }
@@ -1644,7 +1841,13 @@ export async function settingsLoaded() {
 }
 export async function patchRootHeader(loaded) {
   const element = await queryMainClass('itemx-ph-sub');
-  if (element) await element.setInnerHTML(headerStatusHtml(loaded));
+  if (element) {
+    const header = headerStatusHtml(loaded);
+    const current = uiState.panelOpen ? frameDrawn : drawn;
+    if (current?.header === header) return;
+    await element.setInnerHTML(header);
+    if (current) current.header = header;
+  }
 }
 export async function patchDebugPanel() {
   const loaded = await settingsLoaded();
@@ -1652,22 +1855,71 @@ export async function patchDebugPanel() {
   const fold = await queryMainClass('itemx2-debug-fold');
   if (!fold) return openRootInventory({ open: true, tab: 'settings', loaded });
   // The <details> element stays, so an open fold stays open.
+  invalidatePanelBody();
   await fold.setInnerHTML(debugFoldInner(loaded));
   await patchRootHeader(loaded);
   return true;
 }
 
-export async function updateRootRegions(regions) {
-  if (!mainDoc() || !uiState.rootDrawer || regions.body == null) return false;
-  const header = await mainDoc().querySelector('.x-risu-itemx-ph-sub');
-  const nav = await mainDoc().querySelector('.x-risu-itemx-main-tabs');
-  const body = await mainDoc().querySelector('.x-risu-itemx2-root-tab-body');
-  if (!header || !nav || !body) return false;
+function renderedRegions(owner, loaded, { header, nav, menu, body, tiles, shell }) {
+  return { owner, key: loaded.key, replay: viewRevision(loaded), header, nav, menu, body, tiles, shell };
+}
+function rememberDrawer(loaded, parts) {
+  drawn = renderedRegions(uiState.rootDrawer, loaded, parts);
+  workQueue.remember('render', rootStateFingerprint(loaded));
+}
+
+// Preserve the radio selection, detail nodes and scroll when only tile
+// contents changed. A reorder, filter, wallet or page change needs the grid.
+async function patchTiles(doc, previous, next) {
+  if (!next.shell || previous?.shell !== next.shell || previous.tiles.length !== next.tiles.length) return false;
+  const changes = [];
+  for (const [index, tile] of next.tiles.entries()) {
+    const old = previous.tiles[index];
+    if (tile.id !== old.id || tile.classes !== old.classes) return false;
+    if (tile.tile !== old.tile) changes.push(index);
+  }
+  if (!changes.length || changes.length > 4) return false;
+  for (const index of changes) {
+    const label = await doc.querySelector(`.x-risu-itemx2-root-tile-${index}`);
+    if (!label) return false;
+    await label.setInnerHTML(next.tiles[index].tile);
+  }
+  return true;
+}
+
+export async function updateRootRegions(regions, loaded, frame = null) {
+  const doc = frame || mainDoc();
+  const owner = frame || uiState.rootDrawer;
+  if (!doc || !owner || regions.body == null) return false;
+  const last = frame ? frameDrawn : drawn;
+  const previous = last?.owner === owner && last.key === loaded?.key ? last : null;
   try {
-    await header.setInnerHTML(regions.header);
-    await nav.setInnerHTML(regions.nav);
-    await body.setInnerHTML(regions.body);
-    forgetDetailBodies();
+    let replaced = false;
+    for (const [key, selector] of [
+      ['header', '.x-risu-itemx-ph-sub'],
+      ['menu', '.x-risu-itemx2-panel-actions'],
+      ['nav', '.x-risu-itemx-main-tabs'],
+      ['body', '.x-risu-itemx2-root-tab-body']
+    ]) {
+      if (previous?.[key] === regions[key]) continue;
+      if (key === 'body' && previous?.body && (await patchTiles(doc, previous, regions))) continue;
+      const element = await doc.querySelector(selector);
+      if (!element) return false;
+      await element.setInnerHTML(regions[key]);
+      if (key === 'body') {
+        replaced = true;
+        forgetDetailBodies();
+        historyMarkup = null;
+        managerMarkup = null;
+      }
+    }
+    if (!replaced && loaded) {
+      if (regions.tab === 'skills') await hydrateCheckedCodexDetail('skill', loaded);
+      else if (regions.tab === 'bestiary') await hydrateCheckedCodexDetail('monster', loaded);
+      else if (regions.tab === 'inventory' && (await doc.querySelector('.x-risu-itemx2-root-detail-choice:checked')))
+        await hydrateCheckedItemDetail(loaded);
+    }
     return true;
   } catch (error) {
     debugRecord('root region fallback', error?.message || String(error));
@@ -1677,6 +1929,7 @@ export async function updateRootRegions(regions) {
 
 export const rootStateFingerprint = (loaded) =>
   [
+    loaded.replayFingerprint,
     loaded.snapshot?.fingerprint,
     loaded.codexSnapshot?.fingerprint,
     Number(loaded.enabled),
@@ -1804,6 +2057,16 @@ export async function routeAuxCancel(event) {
     }
   }
   return false;
+}
+
+// Leave the current page intact during fast navigation.
+async function navigateDrawer(options, label) {
+  const timer = globalThis.setTimeout(() => void showRootFeedback(label, 'working', 900), 180);
+  try {
+    await openRootInventory(options);
+  } finally {
+    globalThis.clearTimeout(timer);
+  }
 }
 
 export async function installRootClickRouter(owner) {
@@ -1937,19 +2200,8 @@ export async function installRootClickRouter(owner) {
         if (uiState.activeRootTab === tab && !uiState.historyView.open) return;
         uiState.historyView.open = false;
 
-        {
-          if (tab === 'inventory') uiState.rootItemPage = 0;
-          const body = panelDocument() && (await panelDocument().querySelector('.x-risu-itemx2-root-tab-body'));
-          if (body) {
-            await body.removeClass('x-risu-itemx2-history-opened');
-            forgetDetailBodies();
-            await body.setInnerHTML(
-              `<div class="itemx2-tab-loading" role="status" aria-live="polite"><i></i><strong>${label} ${t('ui-panel.019.1')}</strong><small>${t('ui-panel.019.2')}</small></div>`
-            );
-          }
-          await delay(24);
-          await openRootInventory({ open: true, tab });
-        }
+        if (tab === 'inventory') uiState.rootItemPage = 0;
+        await navigateDrawer({ open: true, tab }, `${label} ${t('ui-panel.019.1')} · ${t('ui-panel.019.2')}`);
         return;
       }
       if (await routeHistoryControls(event)) return;
@@ -1974,16 +2226,10 @@ export async function installRootClickRouter(owner) {
         if (nextPage === uiState.rootItemPage) return;
         uiState.rootItemPage = nextPage;
 
-        {
-          const body = panelDocument() && (await panelDocument().querySelector('.x-risu-itemx2-root-tab-body'));
-          forgetDetailBodies();
-          if (body)
-            await body.setInnerHTML(
-              `<div class="itemx2-tab-loading" role="status" aria-live="polite"><i></i><strong>${t('ui-panel.018.1')}</strong><small>${t('ui-panel.018.2')}</small></div>`
-            );
-          await delay(24);
-          await openRootInventory({ open: true, tab: 'inventory', loaded });
-        }
+        await navigateDrawer(
+          { open: true, tab: 'inventory', loaded },
+          `${t('ui-panel.018.1')} · ${t('ui-panel.018.2')}`
+        );
         return;
       }
       if (uiState.activeRootTab === 'inventory') {
@@ -1994,11 +2240,12 @@ export async function installRootClickRouter(owner) {
         if (repairTarget && (await hitInOpenDetail(event, repairTarget, 'itemx2-repair-one'))) {
           try {
             const refreshed = await repairOneItem(loaded, repairTarget.entity.id);
-            const detail = repairTarget.bodyClass && (await queryMainClass(repairTarget.bodyClass));
+
             const item = refreshed?.snapshot?.registry?.items?.[repairTarget.entity.id];
-            if (activeContextKey() === loaded.key && detail && item)
-              await detail.setInnerHTML(itemDetailBodyHtml(item));
-            forgetDetailBodies();
+            if (activeContextKey() === loaded.key && repairTarget.bodyClass && item) {
+              const html = itemDetailBodyHtml(item);
+              await fillDetailBody(repairTarget.bodyClass, Core.fnv1a(html), () => html);
+            }
           } catch (error) {
             await notifyUser(error.message || String(error), 'error');
           }
@@ -2027,9 +2274,8 @@ export async function installRootClickRouter(owner) {
               event.clientY > rect.bottom
             )
               continue;
-            const detail = await queryMainClass(`itemx2-root-detail-body-${index}`);
-            if (detail) await detail.setInnerHTML(itemDetailBodyHtml(detailItems[index]));
-            forgetDetailBodies();
+            const html = itemDetailBodyHtml(detailItems[index]);
+            await fillDetailBody(`itemx2-root-detail-body-${index}`, Core.fnv1a(html), () => html);
             return;
           }
         }
@@ -2241,14 +2487,14 @@ export async function openRootInventoryNow({ open = true, tab = 'inventory', loa
     Object.assign(loaded, await settingsFor(loaded.character));
     loaded.displayOverride = hasDisplayOverride(loaded.character);
     applyVisualSettings(loaded);
-    await syncMainEffectsState();
+
     // The list only needs 96px thumbnails; the detail view loads the full portrait on open.
     loaded.portraits = {};
     loaded.portraitThumbs =
       tab === 'bestiary' && loaded.encountersEnabled
         ? await loadCodexPortraits(loaded.character, loaded.chat, loaded.codexSnapshot, loaded, true)
         : {};
-    const styled = await installMainStyle({ prompt: true });
+    const styled = await ensureMainStyleAttached();
     if (!styled || !mainDoc()) {
       setStatus(t('ui-panel.005'));
       await notifyUser(t('ui-panel.004'), 'error');
@@ -2275,11 +2521,14 @@ export async function openRootInventoryNow({ open = true, tab = 'inventory', loa
     if (open) uiState.badgeDeltaSeen = latestItemDelta().signature;
     const parts = rootInventoryParts(loaded, open, tab);
     const html = parts.html;
-    const regionUpdated = attached && open && Boolean(workQueue.revision('render')) && (await updateRootRegions(parts));
+    const regionUpdated =
+      attached && open && drawn?.owner === root && drawn.key === loaded.key && (await updateRootRegions(parts, loaded));
     if (!regionUpdated) {
+      historyMarkup = managerMarkup = null;
       await root.setInnerHTML(html);
       // Only a full drawer write repaints the badge; string-only renders must not claim it.
       badgeDeltaDrawn = badgeDeltaHtml();
+      badgeCountDrawn = { owner: root, replay: viewRevision(loaded), count: ownedCount(loaded) };
       forgetDetailBodies();
     }
     if (!attached) {
@@ -2294,7 +2543,15 @@ export async function openRootInventoryNow({ open = true, tab = 'inventory', loa
     }
     uiState.rootDrawer = root;
     uiState.rootOpen = Boolean(open);
-    workQueue.remember('render', open ? rootStateFingerprint(loaded) : '');
+    if (regionUpdated) {
+      await syncBadgeCount(loaded);
+      await syncBadgeDelta({ seen: true });
+    }
+    if (open) rememberDrawer(loaded, parts);
+    else {
+      drawn = null;
+      workQueue.remember('render', '');
+    }
     uiState.activeRootTab = tab;
     // Region updates retain the body element, including its classes. Reconcile
     // the closed state too, or a former history overlay hides the new tab.
@@ -2359,7 +2616,22 @@ export async function drawInventory(loaded, tab = uiState.activeRootTab) {
   uiState.activeRootTab = tab;
   uiState.rootOpen = true;
   root.className = `itemx2-root-drawer itemx2-frame itemx2-is-open itemx2-font-${loaded.fontScale || 'small'}${loaded.effectsLevel !== 'off' ? '' : ' itemx2-effects-off'}${SKIN_NAMES.includes(loaded.skin) ? ` itemx2-skin-${loaded.skin}` : ''}`;
-  root.innerHTML = rootInventoryHtml(loaded, true, tab);
+  const frame = nativeElement(root);
+  if (tab === 'bestiary' && loaded.encountersEnabled && !loaded.portraitThumbs) {
+    loaded.portraitThumbs = await loadCodexPortraits(loaded.character, loaded.chat, loaded.codexSnapshot, loaded, true);
+    if (uiState.activeRootTab !== tab || document.querySelector('#itemx2-root') !== root) return;
+  }
+  const parts = rootInventoryParts(loaded, true, tab);
+  if (
+    frameDrawn?.owner !== frame ||
+    frameDrawn.key !== loaded.key ||
+    !(await updateRootRegions(parts, loaded, frame))
+  ) {
+    root.innerHTML = parts.html;
+    forgetDetailBodies();
+    historyMarkup = managerMarkup = null;
+  }
+  frameDrawn = renderedRegions(frame, loaded, parts);
   await drawRootHistory(loaded);
   await installRootClickRouter(nativeElement(root));
 }
@@ -2371,7 +2643,9 @@ export function reducedMotion() {
 }
 
 export async function closeInventory({ immediate = false } = {}) {
+  disarmPanel();
   uiState.panelOpen = false;
+  frameDrawn = null;
   const panel = typeof document === 'undefined' ? null : document.querySelector('.itemx-panel');
   if (panel && !immediate && !reducedMotion()) {
     panel.classList.remove('itemx-plugin-panel-in');
@@ -2458,7 +2732,7 @@ export function armRemountWatchdog() {
     'remountTimer',
     () => {
       if (scrollActive()) return;
-      if (!activeContextKey() || !hostObserver || workQueue.age('remount') >= 10000) return ensureRootInventory();
+      if (!activeContextKey() || !hostObserver || workQueue.age('remount') >= 10000) return checkHostInventory();
     },
     interval,
     true

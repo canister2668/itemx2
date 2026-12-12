@@ -402,8 +402,10 @@ async function catchUpPass({ syncUi = true }, seen) {
 export async function syncAfterCommit() {
   const loaded = await rebuildCurrent();
   if (loaded?.encountersEnabled && loaded?.lorebookEncounterEnabled) await scanLorebookEncounters({ silent: true });
-  await emit('chat-synced', loaded);
-  return loaded;
+  const current = freshLoaded();
+  const synced = current?.key === loaded?.key ? current : loaded;
+  await emit('chat-synced', synced);
+  return synced;
 }
 
 export function scheduleCommittedOutputSync() {

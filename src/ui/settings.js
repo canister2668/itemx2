@@ -57,6 +57,7 @@ import {
   openRootInventory,
   patchDebugPanel,
   patchRootHeader,
+  invalidatePanelBody,
   queryMainClass,
   reopenDrawerAfterModal,
   settingsLoaded,
@@ -413,6 +414,7 @@ export async function patchSettingsCard(hook) {
   const args = confirmCards(SETTINGS_SKINS.native, settingsStorageParts(loaded))[hook];
   const card = args ? await hostSettingsCard(hook) : null;
   if (!card) return openRootInventory({ open: true, tab: 'settings', loaded });
+  invalidatePanelBody();
   await card.setInnerHTML(setCardInner(...args));
   await patchRootHeader(loaded);
   return true;
@@ -674,6 +676,7 @@ export function rootSettingActions() {
       hook: `itemx2-position-${key}`,
       run: async () => {
         await setBadgePosition(key);
+        invalidatePanelBody();
         setStatus(t('ui-settings.049', label));
         if (uiState.rootDrawer) {
           for (const [other] of BADGE_POSITIONS) await uiState.rootDrawer.removeClass(`x-risu-itemx2-pos-${other}`);
@@ -954,6 +957,7 @@ export function rootSettingActions() {
         if (!loaded) return;
         await changeDisplaySettings(loaded.character, { fontScale: value });
         loaded.fontScale = value;
+        invalidatePanelBody();
         setStatus(t('ui-settings.028', label));
         for (const scale of ['small', 'medium', 'large']) {
           const button = await queryMainClass(`itemx2-setting-font-${scale}`);
