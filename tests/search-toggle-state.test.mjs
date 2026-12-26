@@ -18,7 +18,7 @@ test('a confirmed search remains visible after rebuilding the panel', async () =
     const html = p.rootInventoryHtml(loaded, true, 'inventory');
     assert.match(html, /itemx2-search-open itemx2-search-active/);
     assert.match(html, /itemx2-search-controls/);
-    assert.match(html, /🔍 검/);
+    assert.match(html, /검색: 검</);
   } finally {
     p.uiState.query = prev;
   }

@@ -63,18 +63,18 @@ test('every control is a real button with an explicit type', async () => {
   for (const button of buttons) assert.match(button, /type="button"/, button.slice(0, 80));
 });
 
-test('the settings surface is styled in both documents', () => {
-  // The fallback renders the drawer's markup, so the surface cannot live in a
-  // drawer-only stylesheet any more.
-  assert.ok(
-    Style.fallbackDocumentHead().includes(Style.ITEMX_SETTINGS_STYLE),
-    'the iframe must include the shared surface'
-  );
+test('one drawer sheet styles both documents', async () => {
+  const drawerCss = await readFile(new URL('../src/styles/drawer.css', import.meta.url), 'utf8');
+  assert.ok(Style.fallbackDocumentHead().includes(drawerCss.trim()), 'the iframe must include the drawer sheet');
   const main = Style.mainStyleText();
-  for (const rule of Style.dedupeCss(Style.prefixRisuClasses(Style.ITEMX_SETTINGS_STYLE)).split('\n'))
-    assert.ok(main.includes(rule), rule.slice(0, 80));
-  // The radio-tab mechanism that hides the pane stays with the drawer.
-  assert.ok(!/itemx2-root-settings\{[^}]*display:none/.test(Style.ITEMX_SETTINGS_STYLE));
+  for (const name of [
+    'itemx2-root-settings',
+    'itemx2-seg-btn',
+    'itemx2-detail-bar',
+    'itemx2-swap-sheet',
+    'itemx2-wear'
+  ])
+    assert.ok(main.includes(`.x-risu-${name}`), name);
 });
 
 test('the settings carry one irreversible-actions zone', async () => {
@@ -83,9 +83,8 @@ test('the settings carry one irreversible-actions zone', async () => {
 
 test('the iframe shell layer never reaches the shipped chat scope', async () => {
   const shell = await readFile(new URL('../src/styles/shell.css', import.meta.url), 'utf8');
-  const cardsCss = await readFile(new URL('../src/styles/cards.css', import.meta.url), 'utf8');
   assert.ok(shell.includes('.stage '), 'shell.css must own the iframe stage layout');
-  assert.ok(!cardsCss.includes('.lab-title'), 'preview chrome leaked into the shipped card surface');
+  assert.equal(Style.mainStyleText().includes('lab-title'), false, 'preview chrome leaked into the shipped surface');
   assert.equal(/\.stage\b|\.demo-note\b|\.lab\b/.test(Style.mainStyleText()), false);
 });
 
@@ -102,7 +101,7 @@ test('search is a header button and shows a chip bar only while a query is activ
     const active = rt.rootInventoryHtml(LOADED, true, 'inventory');
     assert.match(active, /itemx2-search-open itemx2-search-active/);
     assert.match(active, /itemx2-search-controls/);
-    assert.match(active, /🔍 불꽃/);
+    assert.match(active, /검색: 불꽃</);
   } finally {
     rt.uiState.query = prev;
   }
@@ -132,8 +131,8 @@ test('the settings tab has no search affordance', async () => {
 
 test('the active search chip bar styles exist in both main and fallback sheets', async () => {
   const main = Style.mainStyleText();
-  assert.match(main, /\.x-risu-itemx2-search-controls\{display:flex/);
-  assert.match(rt.style, /\.itemx2-search-controls\{display:flex/);
+  assert.match(main, /\.x-risu-itemx2-search-controls\{\s*display:\s*flex/);
+  assert.match(rt.style, /\.itemx2-search-controls\s*\{\s*display:\s*flex/);
 });
 
 // The header actions row was sized for exactly two buttons. Adding a third
@@ -141,7 +140,7 @@ test('the active search chip bar styles exist in both main and fallback sheets',
 // control - a label, not a button - missed the border-box rule its neighbours
 // had, so it measured wider than them.
 test('the header actions row is sized by its contents, not a button count', async () => {
-  const css = await readFile(new URL('../src/styles/presentation.css', import.meta.url), 'utf8');
+  const css = await readFile(new URL('../src/styles/drawer.css', import.meta.url), 'utf8');
   const box = css.slice(
     css.indexOf('.itemx2-panel-actions {'),
     css.indexOf('}', css.indexOf('.itemx2-panel-actions {'))
@@ -151,12 +150,12 @@ test('the header actions row is sized by its contents, not a button count', asyn
 });
 
 test('every header control gets the same box', async () => {
-  const css = await readFile(new URL('../src/styles/presentation.css', import.meta.url), 'utf8');
+  const css = await readFile(new URL('../src/styles/drawer.css', import.meta.url), 'utf8');
   const start = css.indexOf('.itemx2-panel-actions > button');
   const rule = css.slice(start, css.indexOf('}', start));
   assert.match(css.slice(start, start + 120), /\.itemx2-panel-actions > label/);
   assert.match(rule, /box-sizing:\s*border-box/);
-  assert.match(rule, /flex:\s*0 0 40px/);
+  assert.match(rule, /flex:\s*0 0 44px/);
   assert.match(rule, /height:\s*44px/);
 });
 
@@ -177,34 +176,17 @@ test('the header renders exactly the three controls, all with one class', async 
   assert.doesNotMatch(actions, /data-action=/);
 });
 
-// One narrow-screen block owns the panel box. A second block competing with it
-// is how the earlier widening silently lost: it was written before this one and
-// carried the same specificity, so this one won and kept the old gutter.
-const narrowPanelBlocks = (css) => {
-  const out = [];
-  for (const match of css.matchAll(/@media\s*\(max-width:(\d+)px\)\{/g)) {
-    const body = css.slice(match.index + match[0].length, css.indexOf('}}', match.index) + 1);
-    if (body.includes('root-panel{')) out.push(body);
-  }
-  return out;
-};
-
-test('the narrow-screen panel box is declared once and uses the screen', async () => {
-  const style = await readFile(new URL('../src/ui/style.js', import.meta.url), 'utf8');
-  const blocks = narrowPanelBlocks(style);
+// One narrow-screen block owns the panel box: a second one with the same weight would
+// silently win over it.
+test('a narrow screen gives the whole screen to one panel, declared once', async () => {
+  const css = await readFile(new URL('../src/styles/drawer.css', import.meta.url), 'utf8');
+  const blocks = css
+    .split(/@media/)
+    .filter((part) => /^\s*\(max-width/.test(part) && part.includes('.itemx2-root-panel {'));
   assert.equal(blocks.length, 1, 'two narrow-screen panel rules will shadow each other');
-  const box = blocks[0].match(/root-panel\{([^}]*)\}/)[1];
-  // A gutter the size of the badge is 15% of a phone, and the panel has its own
-  // close button while it is open.
-  assert.match(box, /width:calc\(100vw - 16px\)/);
-  assert.match(box, /height:min\(900px,88svh\)/);
-  assert.equal(/dvh/.test(box), false, 'dvh resizes the panel every time the URL bar animates');
-  assert.equal(/100vw - 6[0-9]px/.test(box), false, 'the badge gutter must not come back');
-});
-
-test('the drawer sits against the edge on a narrow screen', async () => {
-  const style = await readFile(new URL('../src/ui/style.js', import.meta.url), 'utf8');
-  const block = narrowPanelBlocks(style)[0];
-  for (const side of ['left:8px', 'right:8px', 'bottom:8px']) assert.ok(block.includes(side), side);
-  assert.equal(/(left|right):5[0-9]px/.test(block), false, 'no badge-sized offset should survive');
+  const box = blocks[0].match(/\.itemx2-root-panel \{([^}]*)\}/)[1];
+  for (const side of ['top: 0', 'right: 0', 'bottom: 0', 'left: 0', 'height: auto'])
+    assert.ok(box.includes(side), side);
+  assert.equal(/dvh/.test(css), false, 'dvh resizes the panel every time the URL bar animates');
+  assert.match(box, /env\(safe-area-inset-bottom/);
 });

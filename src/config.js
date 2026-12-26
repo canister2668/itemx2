@@ -19,6 +19,7 @@ export const ITEMX_AUX_AUTO_ATTEMPTS = 3;
 
 export const ITEMX_AUX_PROMPT_REVISION = 3;
 
-export const ITEMX_ROOT_PAGE_SIZE = 16;
+// Three grid rows of four, or the rows a phone shows without scrolling.
+export const ITEMX_ROOT_PAGE_SIZES = { grid: 12, list: 8 };
 
 export const ITEMX_STORAGE_WARNING_BYTES = 16 * 1024 * 1024;

@@ -22,5 +22,8 @@ export const uiState = {
   historyRows: [],
   powerButtonState: null,
   badgeDeltaSeen: '',
+  // The entry whose detail is open, and what its control bar shows: '', 'more' or 'swap'.
+  openEntity: null,
+  detailMode: '',
   query: ''
 };

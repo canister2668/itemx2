@@ -1,12 +1,13 @@
 /* The drawer: badge, inventory, codex and settings tabs, history pane and the
  * click router. */
 import * as Core from '../engine/core.js';
+import { gearKind, powerValue, swapCandidates } from '../engine/gear.js';
 import * as EntityHistory from '../engine/history.js';
 import * as Renderer from '../render/renderer.js';
 import { endOutputWindow, outputActive, scrollActive } from '../activity.js';
 import { auxActive, auxRunning, cancelAux, repairOneItem, runItemModel } from '../aux.js';
 import { context } from '../chat-io.js';
-import { ITEMX_ROOT_PAGE_SIZE, ITEMX_VERSION_LABEL } from '../config.js';
+import { ITEMX_ROOT_PAGE_SIZES } from '../config.js';
 import { hookState, isUnloading, lastError, updateState } from '../connection.js';
 import { installPipelineHooks } from '../hooks.js';
 import { host } from '../host.js';
@@ -25,15 +26,13 @@ import {
 import { createLru } from '../lru.js';
 import { loadCodexPortraits, resetPortraitContext } from '../portraits.js';
 import {
-  codexListFx,
   encounterEmoji,
-  encounterFxClasses,
+  encounterEnded,
   encounterStatusLabel,
   relationLabel,
   renderEncounterCard,
   renderSkillCard,
   skillEmoji,
-  skillFxClasses,
   skillStatusLabel,
   skillTypeLabel,
   threatDisplay
@@ -52,7 +51,9 @@ import {
 import {
   CURRENCY_DISPLAY_MODES,
   FONT_SCALES,
+  INVENTORY_VIEWS,
   badgePositionSetting,
+  changeDisplaySettings,
   hasDisplayOverride,
   isEnabled,
   settingsFor
@@ -89,7 +90,8 @@ import {
   ensureMainStyleAttached,
   fallbackDocumentHead,
   installMainStyle,
-  mainDoc
+  mainDoc,
+  prefixRisuClasses
 } from './style.js';
 import { isLocked, lockAllEvent, lockedNames, openEntityEditor } from './item-editor.js';
 import { nativeElement, panelDocument } from './surface.js';
@@ -133,7 +135,16 @@ export function itemsOf(snapshot) {
 const CODEX_PAGE_SIZE = 16;
 const MANAGER_PAGE_SIZE = 20;
 const RARITY_ORDER = Object.keys(Renderer.rarityLabels);
-const ITEM_SORTS = ['recent', 'rarity', 'name', 'equipped'];
+// One button walks through these; `default` is the order things were obtained in.
+const ITEM_SORTS = ['default', 'recent', 'rarity', 'name'];
+const SORT_LABELS = {
+  default: t('ui-panel.sort-default'),
+  recent: t('ui-panel.sort-recent'),
+  rarity: t('ui-panel.sort-rarity'),
+  name: t('ui-panel.sort-name')
+};
+const inventoryView = (loaded) =>
+  INVENTORY_VIEWS.includes(loaded?.inventoryView) ? loaded.inventoryView : INVENTORY_VIEWS[0];
 
 function sortItems(list) {
   if (uiState.itemSort === 'recent') return [...list].reverse();
@@ -141,15 +152,12 @@ function sortItems(list) {
     return [...list].sort((a, b) => RARITY_ORDER.indexOf(b.rarity) - RARITY_ORDER.indexOf(a.rarity));
   if (uiState.itemSort === 'name')
     return [...list].sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'ko'));
-  if (uiState.itemSort === 'equipped')
-    return [...list].sort((a, b) => Number(b.location === 'equipped') - Number(a.location === 'equipped'));
   return list;
 }
 
-// The one inventory layout for render, paging, details and counts. Held money
-// leaves search and filters: the wallet bar shows it (`wallet`, `both`) and/or
-// it fills the first cells of every page (`both`, `grid`). Ordinary items page
-// without a hard 60-item cap.
+// The one inventory layout for render, paging, details and counts. Worn items always come
+// first and stay their own block, whatever the sort. Held money leaves search and filters:
+// the wallet bar shows it (`wallet`, `both`) and/or it heads every page (`both`, `grid`).
 export function inventoryLayout(loaded) {
   // An observed item is something the player saw (an NPC's weapon), not
   // something carried: it stays on its message card, out of the inventory.
@@ -161,29 +169,34 @@ export function inventoryLayout(loaded) {
   // The filter is applied before paging: hiding tiles of the drawn page in CSS left
   // an empty grid whenever the matches sat on another page.
   const base = listed.filter((item) => !held(item) && matches(item));
-  const filtered =
-    uiState.itemFilter === 'equipped'
-      ? base.filter((item) => item.location === 'equipped')
-      : uiState.itemFilter === 'stored'
-        ? base.filter((item) => item.location !== 'equipped')
-        : base;
-  const items = sortItems(filtered);
+  const worn = base.filter((item) => item.location === 'equipped');
+  const stored = base.filter((item) => item.location !== 'equipped');
+  const items = [
+    ...(uiState.itemFilter === 'stored' ? [] : sortItems(worn)),
+    ...(uiState.itemFilter === 'equipped' ? [] : sortItems(stored))
+  ];
   const mode = CURRENCY_DISPLAY_MODES.includes(loaded?.currencyDisplay) ? loaded.currencyDisplay : 'grid';
-  const pageCount = Math.max(1, Math.ceil(items.length / ITEMX_ROOT_PAGE_SIZE));
+  const view = inventoryView(loaded),
+    size = ITEMX_ROOT_PAGE_SIZES[view];
+  const pageCount = Math.max(1, Math.ceil(items.length / size));
   uiState.rootItemPage = Math.max(0, Math.min(pageCount - 1, uiState.rootItemPage));
-  const start = uiState.rootItemPage * ITEMX_ROOT_PAGE_SIZE;
+  const start = uiState.rootItemPage * size;
   const pinned = mode === 'wallet' ? [] : money;
   return {
     mode,
+    view,
+    size,
     money,
     base,
     items,
+    worn: worn.length,
+    stored: stored.length,
     pageCount,
     start,
     pinned: pinned.length,
     wallet: mode === 'grid' ? [] : money,
     walletOnly: mode === 'wallet' ? money : [],
-    page: [...pinned, ...items.slice(start, start + ITEMX_ROOT_PAGE_SIZE)]
+    page: [...pinned, ...items.slice(start, start + size)]
   };
 }
 
@@ -193,17 +206,15 @@ export function rootPageItems(loaded) {
 
 function itemDetailSlots(loaded) {
   const layout = inventoryLayout(loaded);
+  const slot = (item, key) => ({
+    item,
+    key,
+    inputId: `itemx2-detail-${key}`,
+    bodyClass: `itemx2-root-detail-body-${key}`
+  });
   return [
-    ...layout.page.map((item, index) => ({
-      item,
-      inputId: `itemx2-detail-${index}`,
-      bodyClass: `itemx2-root-detail-body-${index}`
-    })),
-    ...layout.walletOnly.map((item, index) => ({
-      item,
-      inputId: `itemx2-detail-w-${index}`,
-      bodyClass: `itemx2-root-detail-body-w-${index}`
-    }))
+    ...layout.page.map((item, index) => slot(item, String(index))),
+    ...layout.walletOnly.map((item, index) => slot(item, `w-${index}`))
   ];
 }
 
@@ -218,17 +229,29 @@ function walletBarHtml(money, mode = 'wallet') {
     .join('')}</div>`;
 }
 
-function sortBarHtml() {
-  const labels = {
-    recent: t('ui-panel.sort-recent'),
-    rarity: t('ui-panel.sort-rarity'),
-    name: t('ui-panel.sort-name'),
-    equipped: t('ui-panel.sort-equipped')
-  };
-  return `<div class="itemx2-sort-bar" role="group">${ITEM_SORTS.map(
-    (key) =>
-      `<button class="itemx2-sort-btn itemx2-sort-${key}${uiState.itemSort === key ? ' itemx2-sort-on' : ''}" type="button" aria-pressed="${uiState.itemSort === key ? 'true' : 'false'}">${labels[key]}</button>`
-  ).join('')}</div>`;
+const svg = (path) => `<svg viewBox="0 0 24 24" aria-hidden="true">${path}</svg>`;
+const ICONS = {
+  search: svg('<circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/>'),
+  history: svg('<path d="M4 5v4h4M4.5 9a8 8 0 1 1-.4 4M12 8v4.5l3 1.8"/>'),
+  close: svg('<path d="M6 6l12 12M18 6L6 18"/>'),
+  prev: svg('<path d="M15 5l-7 7 7 7"/>'),
+  next: svg('<path d="M9 5l7 7-7 7"/>'),
+  list: svg('<path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"/>'),
+  grid: svg(
+    '<rect x="4" y="4" width="6.5" height="6.5" rx="1"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1"/>'
+  )
+};
+
+function toolbarHtml(layout, filters, counts) {
+  const other = layout.view === 'grid' ? 'list' : 'grid';
+  const viewLabel = other === 'list' ? t('ui-panel.view-as-list') : t('ui-panel.view-as-grid');
+  const sort = ITEM_SORTS.includes(uiState.itemSort) ? uiState.itemSort : 'default';
+  return `<div class="itemx2-root-toolbar"><nav class="itemx-seg itemx2-root-filters">${filters.map(([key, label]) => `<label class="itemx-seg-i itemx2-filter-chip-${key}" for="itemx2-filter-${key}">${label} <span class="itemx-seg-n">${counts[key]}</span></label>`).join('')}</nav><span class="itemx2-toolbar-end"><button class="itemx2-sort-next" type="button" aria-label="${t('ui-panel.sort-change')}">${SORT_LABELS[sort]} ⇅</button><button class="itemx2-icon-button itemx2-view-toggle" type="button" aria-label="${viewLabel}" title="${viewLabel}">${ICONS[other]}</button></span></div>`;
+}
+
+function pagerHtml(prefix, page, pageCount) {
+  if (pageCount < 2) return '';
+  return `<span class="itemx2-root-pager"><button class="${prefix}-prev" type="button" aria-label="${t('ui-panel.page-prev')}" ${page === 0 ? 'disabled' : ''}>${ICONS.prev}</button><b>${page + 1} / ${pageCount}</b><button class="${prefix}-next" type="button" aria-label="${t('ui-panel.page-next')}" ${page >= pageCount - 1 ? 'disabled' : ''}>${ICONS.next}</button></span>`;
 }
 
 export function detailAnnotations(domain, entity) {
@@ -254,19 +277,75 @@ export function itemDetailHtml(item) {
   return html;
 }
 
-export async function hydrateCheckedItemDetail(loaded) {
-  if (!panelDocument() || !loaded) return false;
-  for (const slot of itemDetailSlots(loaded)) {
-    const selected = await panelDocument().querySelector(`#${slot.inputId}:checked`);
-    if (!selected) continue;
-    const html = itemDetailBodyHtml(slot.item);
-    return fillDetailBody(slot.bodyClass, Core.fnv1a(html), () => html);
-  }
-  return false;
+const TAB_DOMAIN = { inventory: 'item', skills: 'skill', bestiary: 'monster' };
+const queryPrefixed = async (selector) => (await panelDocument()?.querySelector(prefixRisuClasses(selector))) || null;
+
+// The radios are the reader's native selection; the hidden index inside the open detail says
+// which entry of the drawn page that is.
+async function checkedItemSlot(loaded) {
+  const marker = await queryPrefixed('.itemx2-root-detail-choice:checked ~ .itemx2-root-detail .itemx2-detail-index');
+  if (!marker) return null;
+  const key = String(await marker.textContent()).trim();
+  return itemDetailSlots(loaded).find((slot) => slot.key === key) || null;
 }
 
+export async function hydrateCheckedItemDetail(loaded) {
+  if (!panelDocument() || !loaded) return false;
+  const slot = await checkedItemSlot(loaded);
+  if (!slot) return false;
+  const main = itemDetailHtml(slot.item);
+  return fillDetail(slot.bodyClass, Core.fnv1a(main), () => main, detailBarHtml(loaded, 'item', slot.item));
+}
+
+export function clearOpenEntity() {
+  uiState.openEntity = null;
+  uiState.detailMode = '';
+  deleteArmed = '';
+}
+
+// The open entry survives a redraw: its page is shown again, or it closes when the entry
+// has left the list. Controls that leave the entry on purpose clear it first.
+function followOpenEntity(loaded, tab) {
+  const open = uiState.openEntity;
+  if (!open) return;
+  if (open.domain !== TAB_DOMAIN[tab]) return clearOpenEntity();
+  if (open.domain === 'item') {
+    const layout = inventoryLayout(loaded);
+    if (layout.money.some((item) => item.id === open.id)) return;
+    const at = layout.items.findIndex((item) => item.id === open.id);
+    if (at < 0) return clearOpenEntity();
+    uiState.rootItemPage = Math.floor(at / layout.size);
+    return;
+  }
+  const at = codexEntries(loaded, open.domain).findIndex((entity) => entity.id === open.id);
+  if (at < 0) return clearOpenEntity();
+  uiState[open.domain === 'skill' ? 'rootSkillPage' : 'rootMonsterPage'] = Math.floor(at / CODEX_PAGE_SIZE);
+}
+
+// Markup about to be written, with the open entry's radio checked. The comparison copy
+// keeps no selection, so opening an entry never counts as a change of the list.
+function withOpenChecked(markup, loaded) {
+  const open = uiState.openEntity;
+  if (!open) return markup;
+  const inputId =
+    open.domain === 'item'
+      ? itemDetailSlots(loaded).find((slot) => slot.item.id === open.id)?.inputId
+      : `itemx2-${open.domain}-${codexEntries(loaded, open.domain).findIndex((entity) => entity.id === open.id)}`;
+  return inputId ? markup.replace(`id="${inputId}"`, () => `id="${inputId}" checked`) : markup;
+}
+
+async function hydrateOpenDetail(loaded, tab) {
+  const domain = TAB_DOMAIN[tab];
+  if (!domain || !loaded) return false;
+  return domain === 'item' ? hydrateCheckedItemDetail(loaded) : hydrateCheckedCodexDetail(domain, loaded);
+}
+
+const skillWorn = (skill) => String(skill.status || '').toLowerCase() === 'equipped';
 export function codexEntries(loaded, domain) {
-  return EntityHistory.currentEntities(loaded, domain).filter(matches);
+  // Skills in use and fights still on come first, each list under its own heading.
+  const leads = domain === 'skill' ? skillWorn : (monster) => !encounterEnded(monster);
+  const all = EntityHistory.currentEntities(loaded, domain).filter(matches);
+  return [...all.filter(leads), ...all.filter((entity) => !leads(entity))];
 }
 
 export function codexPage(loaded, domain) {
@@ -298,57 +377,91 @@ export function managerLayout(loaded) {
 // `${domain}:${id}` of the entry awaiting its yes / no answer.
 export let deleteArmed = '';
 // Literal keys: the catalog test checks every t() key statically.
-export const DELETE_TEXT = {
-  item: [t('ui-panel.item-delete'), t('ui-panel.item-delete-confirm')],
-  skill: [t('ui-panel.skill-delete'), t('ui-panel.skill-delete-confirm')],
-  monster: [t('ui-panel.monster-delete'), t('ui-panel.monster-delete-confirm')]
+const DELETE_QUESTION = {
+  item: t('ui-panel.item-delete-confirm'),
+  skill: t('ui-panel.skill-delete-confirm'),
+  monster: t('ui-panel.monster-delete-confirm')
 };
-export function entityDeleteHtml(domain, armed) {
-  const [label, question] = DELETE_TEXT[domain];
-  return armed
-    ? `<div class="itemx2-codex-delete"><span class="itemx2-confirm-row"><small>${question}</small><span class="itemx2-manager-actions"><button class="itemx2-root-setting-button itemx2-setting-danger itemx2-entity-delete-yes" type="button">${t('ui-settings.confirm-yes-cleanup')}</button><button class="itemx2-root-setting-button itemx2-entity-delete-no" type="button">${t('ui-settings.confirm-no')}</button></span></span></div>`
-    : `<div class="itemx2-codex-delete"><button class="itemx2-root-setting-button itemx2-entity-delete" type="button">${label}</button></div>`;
+const barButton = (hook, label, extra = '') =>
+  `<button class="itemx2-root-setting-button ${hook}${extra}" type="button">${label}</button>`;
+const PRIMARY = ' itemx2-root-setting-button-primary';
+export function deleteConfirmHtml(domain) {
+  return `<span class="itemx2-confirm-row"><small>${DELETE_QUESTION[domain]}</small><span class="itemx2-manager-actions">${barButton('itemx2-entity-delete-yes', t('ui-settings.confirm-yes-cleanup'), ' itemx2-setting-danger')}${barButton('itemx2-entity-delete-no', t('ui-settings.confirm-no'))}</span></span>`;
 }
-// The reader's editor sits beside the delete control of items, skills and encounters;
-// lock persistence is supported by the engine for items and skills.
-export const EDITABLE_DOMAINS = new Set(['item', 'skill', 'monster']);
+// Lock persistence is supported by the engine for items and skills.
 export const LOCKABLE_DOMAINS = new Set(['item', 'skill']);
-export function entityEditHtml(domain, entity) {
-  const canLock = LOCKABLE_DOMAINS.has(domain);
-  const locked = canLock ? lockedNames(entity, domain) : '';
-  const lockBtn = canLock
-    ? `<button class="itemx2-root-setting-button itemx2-entity-lock${isLocked(entity) ? ' itemx2-entity-lock-on' : ''}" type="button">${isLocked(entity) ? t('ui-editor.item-unlock') : t('ui-editor.item-lock')}</button>`
-    : '';
-  return `<div class="itemx2-codex-delete itemx2-item-edit-row">${locked ? `<small class="itemx2-item-locked">${Core.esc(t('ui-editor.locked', locked))}</small>` : ''}${lockBtn}<button class="itemx2-root-setting-button itemx2-entity-edit" type="button">${t('ui-editor.open')}</button></div>`;
+const lockButton = (entity) =>
+  barButton('itemx2-entity-lock', isLocked(entity) ? t('ui-editor.item-unlock') : t('ui-editor.item-lock'));
+const lockedNote = (domain, entity) => {
+  const locked = LOCKABLE_DOMAINS.has(domain) ? lockedNames(entity, domain) : '';
+  return locked ? `<small class="itemx2-item-locked">${Core.esc(t('ui-editor.locked', locked))}</small>` : '';
+};
+
+// What this item can trade places with, over the whole inventory rather than the page.
+const swapsFor = (loaded, item) => swapCandidates(itemsOf(loaded?.snapshot), item);
+const signed = (value) => `${value > 0 ? '+' : value < 0 ? '−' : '±'}${Math.abs(value).toLocaleString('en-US')}`;
+function swapSheetHtml(item, candidates) {
+  const wearing = item.location === 'equipped';
+  const rows = candidates.map((one, index) => {
+    const [next, old] = wearing ? [one, item] : [item, one];
+    const after = powerValue(next),
+      before = powerValue(old);
+    const diff =
+      after == null || before == null
+        ? ''
+        : `<span class="itemx2-swap-diff">${t('ui-panel.swap-power', signed(after - before))}</span>`;
+    const tile = Renderer.renderTile(one)
+      .replace(/^<button\b/, '<span')
+      .replace(' type="button"', '')
+      .replace(/<\/button>$/, () => `${diff}</span>`);
+    return `<button class="itemx2-swap-row itemx2-swap-${index}" type="button">${tile}</button>`;
+  });
+  return `<div class="itemx2-swap-sheet" role="group" aria-label="${t('ui-panel.swap')}"><div class="itemx2-swap-head"><b>${wearing ? t('ui-panel.swap-ask-worn') : t('ui-panel.swap-ask-stored')}</b><button class="itemx2-icon-button itemx2-swap-close" type="button" aria-label="${t('ui-panel.swap-close')}">${ICONS.close}</button></div><small>${wearing ? t('ui-panel.swap-note-worn') : t('ui-panel.swap-note-stored')}</small><div class="itemx2-swap-list">${rows.join('')}</div></div>`;
 }
-export function itemQuickActionsHtml(item) {
-  if (!item || item.possession === 'removed') return '';
-  const currency = Core.isCurrency(item);
-  const equipBtn = currency
-    ? ''
-    : `<button class="itemx2-root-setting-button itemx2-item-equip" type="button">${item.location === 'equipped' ? t('ui-panel.quick-unequip') : t('ui-panel.quick-equip')}</button>`;
-  return `<div class="itemx2-quick-actions">${equipBtn}<button class="itemx2-root-setting-button itemx2-item-count" type="button">${t('ui-panel.quick-count')}</button><button class="itemx2-root-setting-button itemx2-item-money" type="button">${currency ? t('ui-panel.money-unmark') : t('ui-panel.money-mark')}</button><button class="itemx2-root-setting-button itemx2-item-reroll" type="button">${t('ui-panel.014')}</button></div>`;
-}
-export function itemDetailBodyHtml(item) {
-  // Inside the stack, under the card: as a sibling it became a second flex column.
-  const block =
-    itemQuickActionsHtml(item) +
-    entityEditHtml('item', item) +
-    entityDeleteHtml('item', deleteArmed === `item:${item.id}`);
-  return itemDetailHtml(item).replace(/<\/div>$/, () => `${block}</div>`);
+
+// The controls under an open detail: three at most, the rest behind "more", and a question
+// or the swap list in their place while one is pending.
+export function detailBarHtml(loaded, domain, entity) {
+  const bar = (...parts) => `<div class="itemx2-detail-bar">${parts.join('')}</div>`;
+  const edit = barButton('itemx2-entity-edit', t('ui-panel.bar-edit'));
+  const remove = barButton('itemx2-entity-delete', t('ui-panel.bar-delete'));
+  if (deleteArmed === `${domain}:${entity.id}`) return bar(deleteConfirmHtml(domain));
+  if (domain !== 'item')
+    return bar(lockedNote(domain, entity), edit, LOCKABLE_DOMAINS.has(domain) ? lockButton(entity) : '', remove);
+  if (entity.possession === 'removed') return bar(edit, remove);
+  const worn = entity.location === 'equipped',
+    currency = Core.isCurrency(entity),
+    gear = !currency && Boolean(gearKind(entity)),
+    candidates = gear ? swapsFor(loaded, entity) : [];
+  const equip = (extra = '') =>
+    barButton('itemx2-item-equip', worn ? t('ui-panel.quick-unequip') : t('ui-panel.quick-equip'), extra);
+  const count = barButton('itemx2-item-count', t('ui-panel.bar-count'));
+  if (uiState.detailMode === 'swap' && candidates.length) return swapSheetHtml(entity, candidates);
+  if (uiState.detailMode === 'more')
+    return bar(
+      lockedNote('item', entity),
+      gear ? count : currency ? '' : equip(),
+      barButton('itemx2-item-money', currency ? t('ui-panel.money-unmark') : t('ui-panel.money-mark')),
+      barButton('itemx2-item-reroll', t('ui-panel.014')),
+      lockButton(entity),
+      remove,
+      barButton('itemx2-detail-less', t('ui-panel.bar-less'))
+    );
+  const more = barButton('itemx2-detail-more', t('ui-panel.bar-more'));
+  if (!gear) return bar(count, edit, more);
+  return candidates.length
+    ? bar(barButton('itemx2-item-swap', t('ui-panel.swap'), PRIMARY), equip(), edit, more)
+    : bar(equip(PRIMARY), edit, more);
 }
 export async function selectedCodexEntity(domain, loaded) {
-  const marker = await panelDocument()?.querySelector(
-    `.x-risu-itemx2-${domain}-entry-choice:checked ~ .x-risu-itemx2-${domain}-detail .x-risu-itemx2-codex-detail-index`
+  const marker = await queryPrefixed(
+    `.itemx2-${domain}-entry-choice:checked ~ .itemx2-${domain}-detail .itemx2-codex-detail-index`
   );
   if (!marker) return null;
   return codexEntries(loaded, domain)[Number(await marker.textContent())] || null;
 }
-export async function selectedItem(loaded) {
-  for (const slot of itemDetailSlots(loaded))
-    if (await panelDocument()?.querySelector(`#${slot.inputId}:checked`)) return slot.item;
-  return null;
-}
+const selectedEntity = async (domain, loaded) =>
+  domain === 'item' ? (await checkedItemSlot(loaded))?.item || null : selectedCodexEntity(domain, loaded);
 const manualItemPatch = (id, fields = {}, extra = {}) => ({
   kind: 'patch',
   patch: {
@@ -408,196 +521,215 @@ export function deleteEvent(domain, id) {
     return { domain, kind: 'patch', manual: true, patch: { id, action: null, op: 'purge', fields: {} } };
   return manualItemPatch(id, {}, { op: 'remove', reason: 'manual_remove' });
 }
-// The open entry and the selector of its detail body. Every detail opened
-// before stays in the DOM (hidden) with its own delete button, so a control is
-// measured inside the open detail only: the first match in the document may
-// be a hidden one and never take the click.
-async function openDeleteTarget(loaded, domain) {
-  if (domain === 'item') {
-    for (const slot of itemDetailSlots(loaded))
-      if (await panelDocument()?.querySelector(`#${slot.inputId}:checked`))
-        return {
-          entity: slot.item,
-          bodyClass: slot.bodyClass,
-          scope: (prefix) => `#${slot.inputId}:checked ~ .${prefix}itemx2-root-detail`
-        };
-    return null;
-  }
-  const entity = await selectedCodexEntity(domain, loaded);
-  return entity
-    ? {
-        entity,
-        scope: (prefix) => `.${prefix}itemx2-${domain}-entry-choice:checked ~ .${prefix}itemx2-${domain}-detail`
-      }
-    : null;
+// Every detail opened before stays in the DOM (hidden) with its own controls, so a control
+// is measured inside the open detail only: the first match in the document may be a
+// hidden one and never take the click.
+const detailScope = (domain) =>
+  domain === 'item'
+    ? '.itemx2-root-detail-choice:checked ~ .itemx2-root-detail'
+    : `.itemx2-${domain}-entry-choice:checked ~ .itemx2-${domain}-detail`;
+async function hitInDetail(event, domain, className = '') {
+  const element = await queryPrefixed(`${detailScope(domain)}${className ? ` .${className}` : ''}`);
+  return element ? inside(await element.getBoundingClientRect(), event) : false;
 }
-async function hitInOpenDetail(event, target, className) {
-  for (const prefix of ['x-risu-', '']) {
-    const element = await panelDocument()?.querySelector(`${target.scope(prefix)} .${prefix}${className}`);
-    if (element) return inside(await element.getBoundingClientRect(), event);
+
+// The control of the open detail under a click: only those its bar shows now, then the
+// one button that lives in the scrolled card.
+async function detailControlAt(event, loaded, domain, entity) {
+  const bar = detailBarHtml(loaded, domain, entity);
+  const sheet = bar.includes('itemx2-swap-list');
+  if (await hitInDetail(event, domain, sheet ? 'itemx2-swap-sheet' : 'itemx2-detail-bar')) {
+    let names = [...bar.matchAll(/<button class="([^"]*)"/g)].flatMap((match) =>
+      match[1].split(' ').filter((name) => /^itemx2-(?:item|entity|detail)-|^itemx2-swap-(?:close|\d+)$/.test(name))
+    );
+    // A row scrolled out of the list keeps its rectangle.
+    if (sheet && !(await hitInDetail(event, domain, 'itemx2-swap-list'))) names = ['itemx2-swap-close'];
+    const hits = await Promise.all(names.map((name) => hitInDetail(event, domain, name)));
+    return names[hits.indexOf(true)] || '';
   }
-  return false;
+  return domain === 'item' && (await hitInDetail(event, domain, 'itemx2-repair-one')) ? 'itemx2-repair-one' : '';
 }
-export async function routeEntityDelete(event, loaded, domain) {
-  if (!panelDocument()) return false;
-  const target = await openDeleteTarget(loaded, domain);
-  if (!target) return false;
-  if (domain === 'item' && target.entity.possession !== 'removed') {
-    if (await hitInOpenDetail(event, target, 'itemx2-item-equip')) {
-      deleteArmed = '';
-      const item = target.entity;
-      const equipping = item.location !== 'equipped';
-      let ev;
-      if (equipping) {
-        const usedSlots = new Set(
-          itemsOf(loaded.snapshot)
-            .filter((one) => one.id !== item.id && one.location === 'equipped' && one.slot)
-            .map((one) => String(one.slot).trim().toLowerCase())
-        );
-        const preferred = String(item.slot || '').trim();
-        const slot = preferred && !usedSlots.has(preferred.toLowerCase()) ? preferred : `equip_${item.id}`;
-        ev = manualItemPatch(item.id, {}, { action: 'equip', slot, reason: 'manual_equip' });
-      } else {
-        ev = manualItemPatch(item.id, {}, { action: 'unequip', reason: 'manual_unequip' });
+
+const redrawTab = () => openRootInventory({ open: true, tab: uiState.activeRootTab });
+
+// Commits one manual change of the open entry, says what happened and redraws.
+async function commitFromDetail(loaded, events, label, done) {
+  let ok = false;
+  try {
+    await commitManualEvents(loaded, events, label);
+    ok = true;
+  } catch (error) {
+    await notifyUser(t('ui-editor.failed', error.message || error), 'error');
+  }
+  if (ok) await showRootFeedback(done, 'success', 2800);
+  await redrawTab();
+  return ok;
+}
+
+async function toggleEquip(loaded, item) {
+  const equipping = item.location !== 'equipped';
+  if (!equipping)
+    return commitFromDetail(
+      loaded,
+      [manualItemPatch(item.id, {}, { action: 'unequip', reason: 'manual_unequip' })],
+      t('ui-panel.quick-unequip'),
+      t('ui-panel.quick-unequip-done', item.name || item.id)
+    );
+  const usedSlots = new Set(
+    itemsOf(loaded.snapshot)
+      .filter((one) => one.id !== item.id && one.location === 'equipped' && one.slot)
+      .map((one) => String(one.slot).trim().toLowerCase())
+  );
+  const preferred = String(item.slot || '').trim();
+  const slot = preferred && !usedSlots.has(preferred.toLowerCase()) ? preferred : `equip_${item.id}`;
+  return commitFromDetail(
+    loaded,
+    [manualItemPatch(item.id, {}, { action: 'equip', slot, reason: 'manual_equip' })],
+    t('ui-panel.quick-equip'),
+    t('ui-panel.quick-equip-done', item.name || item.id)
+  );
+}
+
+// The two trade places in one event: the new one takes the worn one's slot, and the
+// detail moves on to the item now worn.
+export async function swapItems(loaded, item, other) {
+  const [next, old] = item.location === 'equipped' ? [other, item] : [item, other];
+  const before = uiState.openEntity;
+  uiState.openEntity = { domain: 'item', id: next.id };
+  const patch = { action: 'swap', equip: next.id, unequip: old.id, reason: 'manual_swap' };
+  const ok = await commitFromDetail(
+    loaded,
+    [manualItemPatch(next.id, {}, { ...patch, slot: old.slot || `equip_${next.id}` })],
+    t('ui-panel.swap'),
+    t('ui-panel.swap-done', next.name || next.id, old.name || old.id)
+  );
+  if (!ok) {
+    uiState.openEntity = before;
+    await redrawTab();
+  }
+  return ok;
+}
+
+async function promptItemCount(loaded, item) {
+  await openTextPrompt({
+    title: t('ui-panel.quick-count-title', item.name || item.id),
+    note: t('ui-panel.quick-count-note'),
+    value: String(Math.max(0, Math.floor(Number(item.count) || 0))),
+    max: 24,
+    submitOnEnter: true,
+    submitLabel: t('ui-editor.save'),
+    tab: 'inventory',
+    onSubmit: async (raw) => {
+      const parsed = Number(String(raw || '').replace(/[,\s_]/g, ''));
+      if (!Number.isFinite(parsed) || parsed < 0 || !Number.isInteger(parsed)) {
+        await openRootInventory({ open: true, tab: 'inventory' });
+        await notifyUser(t('ui-panel.quick-count-invalid'), 'error');
+        return;
       }
+      const have = Math.max(0, Math.floor(Number(item.count) || 0));
+      if (parsed !== have) {
+        const events = Core.isCurrency(item)
+          ? [manualItemPatch(item.id, { count: parsed }, { action: 'set', reason: 'manual_count' })]
+          : parsed > have
+            ? [manualItemPatch(item.id, {}, { action: 'acquire', quantity: parsed - have, reason: 'manual_count' })]
+            : [
+                manualItemPatch(
+                  item.id,
+                  {},
+                  { action: 'consume', quantity: parsed === 0 ? 'all' : have - parsed, reason: 'manual_count' }
+                )
+              ];
+        try {
+          await commitManualEvents(loaded, events, t('ui-panel.quick-count'));
+          await openRootInventory({ open: true, tab: 'inventory' });
+          await showRootFeedback(
+            t('ui-panel.quick-count-done', item.name || item.id, parsed.toLocaleString('en-US')),
+            'success',
+            2800
+          );
+        } catch (error) {
+          await openRootInventory({ open: true, tab: 'inventory' });
+          await notifyUser(t('ui-editor.failed', error.message || error), 'error');
+        }
+        return;
+      }
+      await openRootInventory({ open: true, tab: 'inventory' });
+    }
+  });
+}
+
+async function repairFromDetail(loaded, item) {
+  try {
+    const refreshed = await repairOneItem(loaded, item.id);
+    if (activeContextKey() === loaded.key && refreshed?.snapshot) await hydrateCheckedItemDetail(refreshed);
+  } catch (error) {
+    await notifyUser(error.message || String(error), 'error');
+  }
+}
+
+// Runs the open detail's own controls. True when the click was inside it: whatever lies
+// under it on a narrow screen must not answer.
+export async function routeDetail(event, loaded, domain) {
+  if (!panelDocument() || !(await hitInDetail(event, domain))) return false;
+  const entity = await selectedEntity(domain, loaded);
+  if (!entity) return false;
+  const control = await detailControlAt(event, loaded, domain, entity);
+  if (!control) return true;
+  const show = async (mode) => {
+    uiState.detailMode = mode;
+    deleteArmed = '';
+    await hydrateOpenDetail(loaded, uiState.activeRootTab);
+  };
+  if (control === 'itemx2-item-swap') await show('swap');
+  else if (control === 'itemx2-detail-more') await show('more');
+  else if (control === 'itemx2-swap-close' || control === 'itemx2-detail-less') await show('');
+  else if (control === 'itemx2-entity-delete' || control === 'itemx2-entity-delete-no') {
+    deleteArmed = control === 'itemx2-entity-delete' ? `${domain}:${entity.id}` : '';
+    uiState.detailMode = '';
+    if (domain === 'item') await hydrateCheckedItemDetail(loaded);
+    else await hydrateCheckedCodexDetail(domain, loaded);
+  } else {
+    const other = /^itemx2-swap-(\d+)$/.exec(control);
+    const target = other ? swapsFor(loaded, entity)[Number(other[1])] : null;
+    uiState.detailMode = '';
+    deleteArmed = '';
+    if (target) await swapItems(loaded, entity, target);
+    else if (control === 'itemx2-repair-one') await repairFromDetail(loaded, entity);
+    else if (control === 'itemx2-item-equip') await toggleEquip(loaded, entity);
+    else if (control === 'itemx2-item-count') await promptItemCount(loaded, entity);
+    else if (control === 'itemx2-item-money') await toggleItemCurrency(loaded, entity, 'inventory');
+    else if (control === 'itemx2-item-reroll') await promptItemReroll(loaded, entity, 'inventory');
+    else if (control === 'itemx2-entity-edit') {
       try {
-        await commitManualEvents(loaded, [ev], equipping ? t('ui-panel.quick-equip') : t('ui-panel.quick-unequip'));
-        await showRootFeedback(
-          equipping
-            ? t('ui-panel.quick-equip-done', item.name || item.id)
-            : t('ui-panel.quick-unequip-done', item.name || item.id),
-          'success',
-          2800
-        );
+        await openEntityEditor(loaded, entity, domain);
       } catch (error) {
         await notifyUser(t('ui-editor.failed', error.message || error), 'error');
       }
-      await openRootInventory({ open: true, tab: 'inventory' });
-      return true;
-    }
-    if (await hitInOpenDetail(event, target, 'itemx2-item-count')) {
-      deleteArmed = '';
-      const item = target.entity;
-      await openTextPrompt({
-        title: t('ui-panel.quick-count-title', item.name || item.id),
-        note: t('ui-panel.quick-count-note'),
-        value: String(Math.max(0, Math.floor(Number(item.count) || 0))),
-        max: 24,
-        submitOnEnter: true,
-        submitLabel: t('ui-editor.save'),
-        tab: 'inventory',
-        onSubmit: async (raw) => {
-          const parsed = Number(String(raw || '').replace(/[,\s_]/g, ''));
-          if (!Number.isFinite(parsed) || parsed < 0 || !Number.isInteger(parsed)) {
-            await openRootInventory({ open: true, tab: 'inventory' });
-            await notifyUser(t('ui-panel.quick-count-invalid'), 'error');
-            return;
-          }
-          const have = Math.max(0, Math.floor(Number(item.count) || 0));
-          if (parsed !== have) {
-            const events = Core.isCurrency(item)
-              ? [manualItemPatch(item.id, { count: parsed }, { action: 'set', reason: 'manual_count' })]
-              : parsed > have
-                ? [manualItemPatch(item.id, {}, { action: 'acquire', quantity: parsed - have, reason: 'manual_count' })]
-                : parsed === 0
-                  ? [manualItemPatch(item.id, {}, { action: 'consume', quantity: 'all', reason: 'manual_count' })]
-                  : [
-                      manualItemPatch(
-                        item.id,
-                        {},
-                        { action: 'consume', quantity: have - parsed, reason: 'manual_count' }
-                      )
-                    ];
-            try {
-              await commitManualEvents(loaded, events, t('ui-panel.quick-count'));
-              await openRootInventory({ open: true, tab: 'inventory' });
-              await showRootFeedback(
-                t('ui-panel.quick-count-done', item.name || item.id, parsed.toLocaleString('en-US')),
-                'success',
-                2800
-              );
-              return;
-            } catch (error) {
-              await openRootInventory({ open: true, tab: 'inventory' });
-              await notifyUser(t('ui-editor.failed', error.message || error), 'error');
-              return;
-            }
-          }
-          await openRootInventory({ open: true, tab: 'inventory' });
-        }
-      });
-      return true;
-    }
-    if (await hitInOpenDetail(event, target, 'itemx2-item-money')) {
-      deleteArmed = '';
-      await toggleItemCurrency(loaded, target.entity, 'inventory');
-      return true;
-    }
-    if (await hitInOpenDetail(event, target, 'itemx2-item-reroll')) {
-      deleteArmed = '';
-      await promptItemReroll(loaded, target.entity, 'inventory');
-      return true;
-    }
-  }
-  if (EDITABLE_DOMAINS.has(domain) && (await hitInOpenDetail(event, target, 'itemx2-entity-edit'))) {
-    deleteArmed = '';
-    try {
-      await openEntityEditor(loaded, target.entity, domain);
-    } catch (error) {
-      await notifyUser(t('ui-editor.failed', error.message || error), 'error');
-    }
-    return true;
-  }
-  if (LOCKABLE_DOMAINS.has(domain) && (await hitInOpenDetail(event, target, 'itemx2-entity-lock'))) {
-    deleteArmed = '';
-    const entity = target.entity,
-      locking = !isLocked(entity);
-    try {
-      await commitManualEvents(
+    } else if (control === 'itemx2-entity-lock') {
+      const locking = !isLocked(entity),
+        name = entity.name || entity.id;
+      await commitFromDetail(
         loaded,
         [lockAllEvent(entity, locking, domain)],
-        locking ? t('ui-editor.lock-label') : t('ui-editor.unlock-label')
+        locking ? t('ui-editor.lock-label') : t('ui-editor.unlock-label'),
+        locking ? t('ui-editor.locked-done', name) : t('ui-editor.unlocked', name)
       );
-      await showRootFeedback(
-        locking
-          ? t('ui-editor.locked-done', entity.name || entity.id)
-          : t('ui-editor.unlocked', entity.name || entity.id),
-        'success',
-        3200
-      );
-    } catch (error) {
-      await notifyUser(t('ui-editor.failed', error.message || error), 'error');
+    } else if (control === 'itemx2-entity-delete-yes') {
+      try {
+        await commitManualEvents(loaded, [deleteEvent(domain, entity.id)], t('ui-panel.delete-label'));
+        await showRootFeedback(t('ui-panel.delete-done', entity.name || entity.id), 'success', 3200);
+      } catch (error) {
+        await notifyUser(t('ui-panel.delete-failed', error.message || error), 'error');
+      }
+      await redrawTab();
     }
-    await openRootInventory({ open: true, tab: uiState.activeRootTab });
-    return true;
   }
-  const yes = await hitInOpenDetail(event, target, 'itemx2-entity-delete-yes');
-  const no = !yes && (await hitInOpenDetail(event, target, 'itemx2-entity-delete-no'));
-  const ask = !yes && !no && (await hitInOpenDetail(event, target, 'itemx2-entity-delete'));
-  if (!yes && !no && !ask) return false;
-  const entity = target.entity;
-  if (ask || no) {
-    deleteArmed = ask ? `${domain}:${entity.id}` : '';
-    if (domain === 'item') await hydrateCheckedItemDetail(loaded);
-    else await hydrateCheckedCodexDetail(domain, loaded);
-    return true;
-  }
-  deleteArmed = '';
-  try {
-    await commitManualEvents(loaded, [deleteEvent(domain, entity.id)], t('ui-panel.delete-label'));
-    await showRootFeedback(t('ui-panel.delete-done', entity.name || entity.id), 'success', 3200);
-  } catch (error) {
-    await notifyUser(t('ui-panel.delete-failed', error.message || error), 'error');
-  }
-  await openRootInventory({ open: true, tab: uiState.activeRootTab });
   return true;
 }
 
 export async function hydrateCheckedCodexDetail(domain, loaded) {
   if (!panelDocument() || !loaded || !['skill', 'monster'].includes(domain)) return false;
-  const marker = await panelDocument().querySelector(
-    `.x-risu-itemx2-${domain}-entry-choice:checked ~ .x-risu-itemx2-${domain}-detail .x-risu-itemx2-codex-detail-index`
-  );
+  const marker = await queryPrefixed(`${detailScope(domain)} .itemx2-codex-detail-index`);
   if (!marker) return false;
   const index = Number(await marker.textContent());
   const entity = codexEntries(loaded, domain)[index];
@@ -615,12 +747,12 @@ export async function hydrateCheckedCodexDetail(domain, loaded) {
     portrait = portraits[entity.id] || '';
   }
   if (loaded.key !== activeContextKey()) return false;
-  const deleting = deleteArmed === `${domain}:${entity.id}`;
-  return fillDetailBody(
+  return fillDetail(
     `itemx2-root-${domain}-detail-body-${index}`,
-    `${codexDetailCacheKey(domain, entity, portrait, loaded.rarityMode)}:${deleting ? 'confirm' : ''}`,
+    codexDetailCacheKey(domain, entity, portrait, loaded.rarityMode),
     () =>
-      `<span class="itemx2-codex-detail-index">${index}</span>${rootCodexDetailHtml(domain, entity, portrait, loaded.rarityMode)}${EDITABLE_DOMAINS.has(domain) ? entityEditHtml(domain, entity) : ''}${entityDeleteHtml(domain, deleting)}`
+      `<span class="itemx2-codex-detail-index">${index}</span>${rootCodexDetailHtml(domain, entity, portrait, loaded.rarityMode)}`,
+    detailBarHtml(loaded, domain, entity)
   );
 }
 
@@ -632,12 +764,22 @@ const filledBodies = new Map();
 export function forgetDetailBodies() {
   filledBodies.clear();
 }
-async function fillDetailBody(className, key, html) {
-  if (filledBodies.get(className) === key) return true;
+// The card and the bar under it are written apart: changing the bar keeps the card's scroll.
+async function fillDetail(className, key, main, bar) {
+  const filled = filledBodies.get(className);
+  if (filled?.key === key) {
+    if (filled.bar === bar) return true;
+    const slot = await queryPrefixed(`.${className} .itemx2-bar-slot`);
+    if (slot) {
+      await slot.setInnerHTML(bar);
+      filled.bar = bar;
+      return true;
+    }
+  }
   const detail = await queryMainClass(className);
   if (!detail) return false;
-  await detail.setInnerHTML(html());
-  filledBodies.set(className, key);
+  await detail.setInnerHTML(`${main()}<div class="itemx2-bar-slot">${bar}</div>`);
+  filledBodies.set(className, { key, bar });
   return true;
 }
 
@@ -927,7 +1069,13 @@ export function invalidatePanelBody() {
   if (!uiState.panelOpen) workQueue.forget('render');
 }
 function disarmPanel() {
-  if (uiState.cleanupArmed || uiState.storageCleanupArmed || uiState.managerDeleteArmed || deleteArmed) {
+  if (
+    uiState.cleanupArmed ||
+    uiState.storageCleanupArmed ||
+    uiState.managerDeleteArmed ||
+    uiState.detailMode ||
+    deleteArmed
+  ) {
     invalidatePanelBody();
     managerMarkup = null;
     forgetDetailBodies();
@@ -935,6 +1083,7 @@ function disarmPanel() {
   uiState.cleanupArmed = false;
   uiState.storageCleanupArmed = false;
   uiState.managerDeleteArmed = '';
+  uiState.detailMode = '';
   deleteArmed = '';
 }
 
@@ -975,6 +1124,7 @@ export async function resetRuntimeForContext(active) {
   const nextKey = active?.key || '';
   if (activeContextKey() === nextKey) return false;
   disarmPanel();
+  clearOpenEntity();
   const closeFrame = uiState.panelOpen;
   uiState.panelOpen = false;
   clearReplayCaches();
@@ -1204,12 +1354,15 @@ export async function ensureRootInventoryNow(projection = null) {
   }
 }
 
-export function skillSummaryHtml(skill, rarityMode = 'world') {
-  const knownMastery = skill.mastery != null && Number.isFinite(Number(skill.mastery));
-  const filled = knownMastery ? Math.max(0, Math.min(5, Math.ceil(Number(skill.mastery) / 20))) : 0;
-  const levelLabel = skill.level == null ? t('ui-panel.125') : `Lv.${Number(skill.level)}`;
-  const masteryLabel = knownMastery ? t('ui-panel.124', Number(skill.mastery)) : t('ui-panel.123');
-  return `${codexListFx('skill', skillFxClasses(skill, rarityMode))}<span class="itemx2-codex-glyph">${Core.esc(skillEmoji(skill))}</span><span class="itemx2-codex-copy"><strong>${Core.esc(skill.name)}</strong><small>${Core.esc(skill.rank)} · ${levelLabel} · ${masteryLabel}</small><span class="itemx2-codex-tags"><i>${Core.esc(skillTypeLabel(skill.type))}</i><i>${Core.esc(skillStatusLabel(skill.status))}</i>${skill.affinity && Renderer.affinities[skill.affinity] ? `<i>${Core.esc(Renderer.affinities[skill.affinity].name)}</i>` : skill.affinity ? `<i>${Core.esc(skill.affinity)}</i>` : ''}</span></span><span class="itemx2-skill-meta"><small>${t('presentation.033')}</small><b>${Core.esc(skill.cost || t('ui-settings.150'))}</b><small>${t('presentation.031')}</small><b>${Core.esc(skill.cooldown || t('ui-settings.150'))}</b></span><span class="itemx2-mastery">${Array.from({ length: 5 }, (_, index) => `<i class="${index < filled ? 'on' : ''}"></i>`).join('')}</span>`;
+const subLine = (parts) => `<small>${parts.filter(Boolean).map(Core.esc).join(' · ')}</small>`;
+export function skillSummaryHtml(skill) {
+  const mastery =
+    skill.mastery != null && Number.isFinite(Number(skill.mastery))
+      ? Math.max(0, Math.min(100, Number(skill.mastery)))
+      : null;
+  const level = skill.level == null ? '' : `Lv.${Number(skill.level)}`;
+  const resting = ['sealed', 'lost'].includes(String(skill.status || '').toLowerCase());
+  return `<span class="itemx2-codex-glyph">${Core.esc(skillEmoji(skill))}</span><span class="itemx2-codex-copy"><strong>${Core.esc(skill.name)}</strong>${subLine([skill.rank, skillTypeLabel(skill.type), resting ? skillStatusLabel(skill.status) : ''])}</span><span class="itemx2-codex-end">${level}${mastery == null ? '' : `<span class="itemx2-mastery"><i style="--v:${mastery}%"></i></span>`}</span>`;
 }
 
 // Drawer pages use the chat card, non-collapsible, plus the change and review notes.
@@ -1222,12 +1375,7 @@ export function monsterSummaryHtml(monster, portrait = '') {
   const visual = portrait
     ? `<img src="${Core.esc(portrait)}" alt="">`
     : `<span class="itemx2-codex-glyph">${Core.esc(encounterEmoji(monster))}</span>`;
-  return `${codexListFx('encounter', encounterFxClasses(monster))}${visual}<span class="itemx2-codex-copy"><strong>${Core.esc(monster.name)}</strong><small>${Core.esc(monster.kind)} · ${Core.esc(threatDisplay(monster.threat))} · ${Core.esc(encounterStatusLabel(monster.status))}</small><span class="itemx2-codex-tags"><i>${Core.esc(relationLabel(monster.relation))}</i>${(
-    monster.weaknesses || []
-  )
-    .slice(0, 2)
-    .map((one) => `<i>${t('ui-panel.108.1')} ${Core.esc(one)}</i>`)
-    .join('')}</span></span><span class="itemx2-codex-glyph">${monster.active ? '⚔️' : '📖'}</span>`;
+  return `${visual}<span class="itemx2-codex-copy"><strong>${Core.esc(monster.name)}</strong>${subLine([threatDisplay(monster.threat), monster.kind, relationLabel(monster.relation)])}</span><span class="itemx2-codex-end">${Core.esc(encounterStatusLabel(monster.status))}</span>`;
 }
 
 export function monsterPageHtml(monster, portrait, back) {
@@ -1314,7 +1462,7 @@ async function syncBadgeCount(loaded) {
 
 export function badgeDeltaHtml() {
   const { gained, lost, signature } = latestItemDelta();
-  if ((!gained && !lost) || uiState.badgeDeltaSeen === signature) return '<b class="itemx2-badge-word">ITEMX</b>';
+  if ((!gained && !lost) || uiState.badgeDeltaSeen === signature) return '';
   return `${gained ? `<b class="itemx2-badge-gain"><small>${t('ui-panel.badge-gain')}</small>+${gained}</b>` : ''}${lost ? `<b class="itemx2-badge-loss"><small>${t('ui-panel.badge-loss')}</small>−${lost}</b>` : ''}`;
 }
 
@@ -1353,7 +1501,7 @@ export function panelMenuHtml(native = true, enabled = true) {
   return `<div class="itemx2-panel-actions">${panelActions(native, enabled)}</div>`;
 }
 function panelActions(native, enabled) {
-  return `<button class="itemx-ph-btn itemx2-sw-power itemx2-setting-toggle${enabled ? ' itemx2-power-on' : ''}" type="button" role="switch" aria-checked="${enabled ? 'true' : 'false'}" aria-label="${t('ui-panel.power')}" title="${t('ui-panel.power')}"></button><button class="itemx-ph-btn itemx2-search-open${uiState.query ? ' itemx2-search-active' : ''}" type="button" aria-label="${t('ui-panel.054.3')}" title="${t('ui-panel.054.3')}">🔍</button><button class="itemx-ph-btn itemx2-history-open" type="button" aria-label="${t('ui-panel.history-open')}" title="${t('ui-panel.history-open')}">${t('ui-panel.058.1')}</button><button class="itemx-ph-btn ${native ? 'itemx2-root-close' : ''}" type="button" aria-label="${t('ui-settings.138.2')}" title="${t('ui-settings.138.2')}">✕</button>`;
+  return `<button class="itemx-ph-btn itemx2-sw-power itemx2-setting-toggle${enabled ? ' itemx2-power-on' : ''}" type="button" role="switch" aria-checked="${enabled ? 'true' : 'false'}" aria-label="${t('ui-panel.power')}" title="${t('ui-panel.power')}"></button><button class="itemx-ph-btn itemx2-search-open${uiState.query ? ' itemx2-search-active' : ''}" type="button" aria-label="${t('ui-panel.054.3')}" title="${t('ui-panel.054.3')}">${ICONS.search}</button><button class="itemx-ph-btn itemx2-history-open" type="button" aria-label="${t('ui-panel.history-open')}" title="${t('ui-panel.history-open')}">${ICONS.history}</button><button class="itemx-ph-btn ${native ? 'itemx2-root-close' : ''}" type="button" aria-label="${t('ui-settings.138.2')}" title="${t('ui-settings.138.2')}">${ICONS.close}</button>`;
 }
 
 export function historyDomain(tab) {
@@ -1532,7 +1680,8 @@ export async function drawRootHistory(loaded) {
 }
 
 export async function routeHistoryControls(event) {
-  if (await eventHitsMainClass(event, 'itemx2-history-open')) {
+  const link = uiState.activeRootTab === 'bestiary' && !uiState.historyView.open ? 'itemx2-history-link' : '';
+  if ((await eventHitsMainClass(event, 'itemx2-history-open')) || (link && (await eventHitsMainClass(event, link)))) {
     const loaded = await cachedOrRebuildCurrent();
     if (!loaded) return true;
     uiState.historyView = {
@@ -1582,7 +1731,7 @@ export async function routeHistoryControls(event) {
 
 export function searchControlsHtml() {
   if (!uiState.query) return '';
-  return `<!--ITEMX2-SEARCH-START--><div class="itemx2-search-controls"><button class="itemx2-search-query" type="button" aria-label="${t('ui-panel.054.1')}">🔍 ${Core.esc(uiState.query)}</button><button class="itemx2-search-clear" type="button" aria-label="${t('ui-panel.054.4')}" title="${t('ui-panel.054.4')}">✕</button></div><!--ITEMX2-SEARCH-END-->`;
+  return `<!--ITEMX2-SEARCH-START--><div class="itemx2-search-controls"><button class="itemx2-search-query" type="button" aria-label="${t('ui-panel.054.1')}">${t('ui-panel.054.3')}: ${Core.esc(uiState.query)}</button><button class="itemx2-search-clear" type="button" aria-label="${t('ui-panel.054.4')}" title="${t('ui-panel.054.4')}">✕</button></div><!--ITEMX2-SEARCH-END-->`;
 }
 
 function managerBodyInner(loaded) {
@@ -1605,7 +1754,7 @@ function managerBodyInner(loaded) {
       .join('') || `<div class="itemx2-root-empty">${t('ui-panel.041.1')}</div>`;
   const pager =
     layout.pageCount > 1
-      ? `<div class="itemx2-manager-pager"><span class="itemx2-root-pager"><button class="itemx2-manager-page-prev" type="button" ${uiState.managerPage === 0 ? 'disabled' : ''}>‹</button><b>${uiState.managerPage + 1} / ${layout.pageCount}</b><button class="itemx2-manager-page-next" type="button" ${uiState.managerPage >= layout.pageCount - 1 ? 'disabled' : ''}>›</button></span></div>`
+      ? `<div class="itemx2-manager-pager">${pagerHtml('itemx2-manager-page', uiState.managerPage, layout.pageCount)}</div>`
       : '';
   const markup = `<p class="itemx2-manager-label">${t('ui-panel.040.3')}</p><div class="itemx2-manager-list">${rows}</div>${pager}<div class="itemx2-manager-create"><button class="itemx2-root-setting-button itemx2-manager-create-button" type="button">${t('ui-panel.040.7')}</button></div>`;
   if (cached) Object.assign(cached, { markupKey: key, markup });
@@ -1624,24 +1773,112 @@ export async function patchManagerBody(loaded) {
   return true;
 }
 
+const groupHtml = (kind, label, count, inner) =>
+  `<section class="itemx2-${kind}"><h4 class="itemx2-group-head"><span>${label}</span><em>${count}</em></h4>${inner}</section>`;
+
+const itemTile = (item) => {
+  const source = JSON.stringify(item);
+  return (
+    tileCache.get(source) ??
+    tileCache.set(
+      source,
+      Renderer.renderTile(item)
+        .replace(/^<button\b/, '<span')
+        .replace(' type="button"', '')
+        .replace(/<\/button>$/, '</span>')
+    )
+  );
+};
+const itemDetailShell = (key) =>
+  `<div class="itemx2-root-detail"><span class="itemx2-detail-index">${key}</span><label class="itemx-back itemx2-root-back" for="itemx2-detail-none">${t('ui-panel.044.1')}</label><div class="itemx-detail itemx2-root-detail-body-${key}"><span class="itemx2-detail-loading">${t('ui-panel.048.1')}</span></div></div>`;
+const pickHint = (text) => `<div class="itemx2-pick">${text}</div>`;
+
+// Held money first, then what is worn in its own block, then the bag. `shell` is the same
+// markup with empty tiles: equal shells mean only tile contents changed.
+function inventoryContentHtml(loaded, layout, filters, counts, tiles) {
+  const cells = layout.page.map((item, index) => {
+    const classes = [
+      index < layout.pinned && 'itemx2-root-money',
+      item.possession === 'owned' && 'itemx2-match-owned',
+      item.location === 'equipped' ? 'itemx2-match-equipped' : 'itemx2-match-stored',
+      item.possession === 'removed' && 'itemx2-match-removed'
+    ]
+      .filter(Boolean)
+      .join(' ');
+    tiles.push({ id: item.id, classes, tile: itemTile(item) });
+    return (tile) =>
+      `<div class="itemx2-root-item ${classes}"><input class="itemx2-root-control itemx2-root-detail-choice" id="itemx2-detail-${index}" name="itemx2-detail" type="radio"><label class="itemx2-root-tile-label itemx2-root-tile-${index}" for="itemx2-detail-${index}">${tile}</label>${itemDetailShell(index)}</div>`;
+  });
+  const total = layout.items.length;
+  const empty = uiState.query && !total ? t('ui-panel.no-match') : t('ui-panel.043.1');
+  const render = (tileOf) => {
+    const html = cells.map((cell, index) => cell(tileOf(index)));
+    const grid = (part) => `<div class="itemx-grid">${part.join('')}</div>`;
+    const pick = (worn) =>
+      html.filter((_, index) => index >= layout.pinned && (layout.page[index].location === 'equipped') === worn);
+    const purse = html.slice(0, layout.pinned),
+      worn = pick(true),
+      stored = pick(false);
+    const walletDetails = layout.walletOnly
+      .map(
+        (_, index) =>
+          `<div class="itemx2-root-item itemx2-root-item-wallet-only"><input class="itemx2-root-control itemx2-root-detail-choice" id="itemx2-detail-w-${index}" name="itemx2-detail" type="radio">${itemDetailShell(`w-${index}`)}</div>`
+      )
+      .join('');
+    return `<div class="itemx-body itemx2-view-${layout.view}">${purse.length ? `<div class="itemx2-purse">${purse.join('')}</div>` : ''}${worn.length ? groupHtml('wear', t('presentation.046'), layout.worn, grid(worn)) : ''}${stored.length ? groupHtml('bag', t('render.043'), layout.stored, grid(stored)) : ''}${total ? '' : `<div class="itemx2-root-empty">${empty}</div>`}${walletDetails}</div>`;
+  };
+  const shownEnd = Math.min(total, layout.start + layout.page.length - layout.pinned);
+  const wrap = (list) =>
+    `<div class="itemx2-root-inventory"><div class="itemx2-pane-list">${toolbarHtml(layout, filters, counts)}${walletBarHtml(layout.wallet, layout.mode)}${list}<footer class="itemx-pf"><span>${total ? `${layout.start + 1}-${shownEnd}` : '0'} / ${total}${t('ui-panel.033.2')}${layout.money.length ? t('ui-panel.money-count', layout.money.length) : ''}</span>${pagerHtml('itemx2-root-page', uiState.rootItemPage, layout.pageCount)}</footer></div>${pickHint(t('ui-panel.pick-item'))}</div>`;
+  return { html: wrap(render((index) => tiles[index].tile)), shell: wrap(render(() => '')) };
+}
+
+// Skills and encounters: one list, the ones in use now under the first heading.
+function codexContentHtml(loaded, domain) {
+  const skill = domain === 'skill';
+  const { all, page, start, pageCount } = codexPage(loaded, domain);
+  const leads = skill ? skillWorn : (monster) => !encounterEnded(monster);
+  const rows = page.map((entity, localIndex) => {
+    const index = start + localIndex;
+    const summary = skill
+      ? skillSummaryHtml(entity)
+      : monsterSummaryHtml(entity, loaded.portraitThumbs?.[entity.id] || loaded.portraits?.[entity.id] || '');
+    return `<div class="itemx2-codex-entry"><input class="itemx2-root-control itemx2-codex-entry-choice itemx2-${domain}-entry-choice" id="itemx2-${domain}-${index}" name="itemx2-${domain}-detail" type="radio"><label class="itemx2-codex-card itemx2-codex-summary itemx2-${skill ? 'skill' : 'bestiary'}-card${entity.active ? ' active' : ''}" for="itemx2-${domain}-${index}">${summary}</label><div class="itemx-codex-page itemx2-codex-page itemx2-${domain}-detail itemx2-root-${domain}-detail-body-${index}"><span class="itemx2-codex-detail-index">${index}</span><span class="itemx2-detail-loading">${t('ui-panel.048.1')}</span></div></div>`;
+  });
+  const group = (first, label) => {
+    const part = rows.filter((_, index) => leads(page[index]) === first);
+    return part.length
+      ? groupHtml('bag', label, all.filter((entity) => leads(entity) === first).length, part.join(''))
+      : '';
+  };
+  const none = uiState.query ? t('ui-panel.no-match') : skill ? t('ui-panel.047.1') : t('ui-panel.045.1');
+  const list = rows.length
+    ? skill
+      ? group(true, t('presentation.046')) + group(false, t('presentation.047'))
+      : group(true, t('ui-panel.group-now')) + group(false, t('ui-panel.group-past'))
+    : `<div class="itemx2-codex-empty">${none}</div>`;
+  const past = skill ? 0 : EntityHistory.entries(loaded, 'monster').filter((row) => row.closed).length;
+  const link = past
+    ? `<button class="itemx2-history-link" type="button"><span>${t('ui-panel.history-link')}</span><small>${t('ui-panel.history-link-note', past)}</small></button>`
+    : '';
+  const pager = pagerHtml(`itemx2-${domain}-page`, skill ? uiState.rootSkillPage : uiState.rootMonsterPage, pageCount);
+  return `<div class="itemx2-root-${skill ? 'skills' : 'bestiary'} itemx2-root-tab-active"><input class="itemx2-root-control" id="itemx2-${domain}-none" name="itemx2-${domain}-detail" type="radio" checked><div class="itemx2-pane-list"><div class="itemx-body">${list}${link}<p class="itemx2-codex-note">${skill ? t('ui-panel.032.1') : t('ui-panel.031.1')}</p></div>${pager ? `<footer class="itemx2-codex-pager">${pager}</footer>` : ''}</div>${pickHint(skill ? t('ui-panel.pick-skill') : t('ui-panel.pick-encounter'))}</div>`;
+}
+
 export function rootInventoryParts(loaded, open = true, tab = 'inventory') {
   if (!open)
     return {
       html: `${rootBadgeHtml(loaded)}<div class="itemx2-root-layer"><section class="itemx-panel itemx2-root-panel" aria-label="ITEMX"><div class="itemx2-tab-loading itemx2-open-loading" role="status" aria-live="polite"><i></i><strong>${t('ui-panel.053.1')}</strong><small>${t('ui-panel.053.2')}</small></div></section></div><div class="itemx2-feedback itemx2-host-feedback" role="status" aria-live="polite"></div>`
     };
+  followOpenEntity(loaded, tab);
   const layout = inventoryLayout(loaded);
-  const all = tab === 'settings' ? managerLayout(loaded).all : layout.items;
-  const pageCount = layout.pageCount;
-  const pageStart = layout.start;
-  const inventoryPage = tab === 'inventory' ? layout.page : [];
-  const skillPage = tab === 'skills' ? codexPage(loaded, 'skill') : { all: [], pageCount: 1, start: 0, page: [] };
-  const monsterPage = tab === 'bestiary' ? codexPage(loaded, 'monster') : { all: [], pageCount: 1, start: 0, page: [] };
-  const counted = tab === 'settings' ? all : layout.base;
+  const counted = layout.base;
+  const equippedCount = counted.filter((item) => item.location === 'equipped').length;
   const counts = {
     all: counted.length,
     owned: counted.filter((item) => item.possession === 'owned').length,
-    equipped: counted.filter((item) => item.location === 'equipped').length,
-    stored: counted.filter((item) => item.location !== 'equipped').length
+    equipped: equippedCount,
+    stored: counted.length - equippedCount
   };
   const filters = [
     ['all', t('ui-panel.052')],
@@ -1654,71 +1891,8 @@ export function rootInventoryParts(loaded, open = true, tab = 'inventory') {
         `<input class="itemx2-root-control itemx2-root-filter-${key}" id="itemx2-filter-${key}" name="itemx2-filter" type="radio" ${key === ITEM_FILTERS.find((name) => name === uiState.itemFilter || name === 'all') ? 'checked' : ''}>`
     )
     .join('');
-  const skillList =
-    tab === 'skills'
-      ? skillPage.page
-          .map((skill, localIndex) => {
-            const index = skillPage.start + localIndex;
-            return `<div class="itemx2-codex-entry"><input class="itemx2-root-control itemx2-codex-entry-choice itemx2-skill-entry-choice" id="itemx2-skill-${index}" name="itemx2-skill-detail" type="radio"><label class="itemx2-codex-card itemx2-codex-summary itemx2-skill-card" for="itemx2-skill-${index}">${skillSummaryHtml(skill, loaded.rarityMode)}</label><div class="itemx-codex-page itemx2-codex-page itemx2-skill-detail itemx2-root-skill-detail-body-${index}"><span class="itemx2-codex-detail-index">${index}</span><span class="itemx2-detail-loading">${t('ui-panel.048.1')}</span></div></div>`;
-          })
-          .join('') || `<div class="itemx2-codex-empty">${t('ui-panel.047.1')}</div>`
-      : '';
-  const skillPager =
-    tab === 'skills' && skillPage.pageCount > 1
-      ? `<footer class="itemx2-codex-pager"><span class="itemx2-root-pager"><button class="itemx2-skill-page-prev" type="button" ${uiState.rootSkillPage === 0 ? 'disabled' : ''}>‹</button><b>${uiState.rootSkillPage + 1} / ${skillPage.pageCount}</b><button class="itemx2-skill-page-next" type="button" ${uiState.rootSkillPage >= skillPage.pageCount - 1 ? 'disabled' : ''}>›</button></span></footer>`
-      : '';
-  const monsterList =
-    tab === 'bestiary'
-      ? monsterPage.page
-          .map((monster, localIndex) => {
-            const index = monsterPage.start + localIndex;
-            const portrait = loaded.portraitThumbs?.[monster.id] || loaded.portraits?.[monster.id] || '';
-            return `<div class="itemx2-codex-entry"><input class="itemx2-root-control itemx2-codex-entry-choice itemx2-monster-entry-choice" id="itemx2-monster-${index}" name="itemx2-monster-detail" type="radio"><label class="itemx2-codex-card itemx2-codex-summary itemx2-bestiary-card ${monster.active ? 'active' : ''}" for="itemx2-monster-${index}">${monsterSummaryHtml(monster, portrait)}</label><div class="itemx-codex-page itemx2-codex-page itemx2-monster-detail itemx2-root-monster-detail-body-${index}"><span class="itemx2-codex-detail-index">${index}</span><span class="itemx2-detail-loading">${t('ui-panel.048.1')}</span></div></div>`;
-          })
-          .join('') || `<div class="itemx2-codex-empty">${t('ui-panel.045.1')}</div>`
-      : '';
-  const monsterPager =
-    tab === 'bestiary' && monsterPage.pageCount > 1
-      ? `<footer class="itemx2-codex-pager"><span class="itemx2-root-pager"><button class="itemx2-monster-page-prev" type="button" ${uiState.rootMonsterPage === 0 ? 'disabled' : ''}>‹</button><b>${uiState.rootMonsterPage + 1} / ${monsterPage.pageCount}</b><button class="itemx2-monster-page-next" type="button" ${uiState.rootMonsterPage >= monsterPage.pageCount - 1 ? 'disabled' : ''}>›</button></span></footer>`
-      : '';
-  const walletDetails =
-    tab === 'inventory' && layout.walletOnly.length
-      ? layout.walletOnly
-          .map(
-            (_, index) =>
-              `<div class="itemx2-root-item itemx2-root-item-wallet-only"><input class="itemx2-root-control itemx2-root-detail-choice" id="itemx2-detail-w-${index}" name="itemx2-detail" type="radio"><div class="itemx2-root-detail itemx-body"><label class="itemx-back itemx2-root-back" for="itemx2-detail-none">${t('ui-panel.044.1')}</label><div class="itemx-detail itemx2-root-detail-body-w-${index}"><span class="itemx2-detail-loading">${t('ui-panel.048.1')}</span></div></div></div>`
-          )
-          .join('')
-      : '';
   const tiles = [];
-  const list =
-    tab === 'inventory'
-      ? (inventoryPage
-          .map((item, index) => {
-            const detailId = `itemx2-detail-${index}`;
-            const source = JSON.stringify(item);
-            const tile =
-              tileCache.get(source) ??
-              tileCache.set(
-                source,
-                Renderer.renderTile(item)
-                  .replace(/^<button\b/, '<span')
-                  .replace(/<\/button>$/, '</span>')
-              );
-            const classes = [
-              index < layout.pinned && 'itemx2-root-money',
-              item.possession === 'owned' && 'itemx2-match-owned',
-              item.location === 'equipped' && 'itemx2-match-equipped',
-              item.location !== 'equipped' && 'itemx2-match-stored',
-              item.possession === 'removed' && 'itemx2-match-removed'
-            ]
-              .filter(Boolean)
-              .join(' ');
-            tiles.push({ id: item.id, classes, tile });
-            return `<div class="itemx2-root-item ${classes}"><input class="itemx2-root-control itemx2-root-detail-choice" id="${detailId}" name="itemx2-detail" type="radio"><label class="itemx2-root-tile-label itemx2-root-tile-${index}" for="${detailId}">${tile}</label><div class="itemx2-root-detail itemx-body"><label class="itemx-back itemx2-root-back" for="itemx2-detail-none">${t('ui-panel.044.1')}</label><div class="itemx-detail itemx2-root-detail-body-${index}"><span class="itemx2-detail-loading">${t('ui-panel.048.1')}</span></div></div></div>`;
-          })
-          .join('') || `<div class="itemx2-root-empty">${t('ui-panel.043.1')}</div>`) + walletDetails
-      : '';
+  const inventory = tab === 'inventory' ? inventoryContentHtml(loaded, layout, filters, counts, tiles) : null;
   const enabled = loaded.enabled === true;
   const skin = SETTINGS_SKINS.native;
   const positionChoices = tab === 'settings' ? settingsPositionChoices(skin) : '';
@@ -1743,22 +1917,12 @@ export function rootInventoryParts(loaded, open = true, tab = 'inventory') {
             ...storageParts
           });
         })();
-  const pager =
-    pageCount > 1
-      ? `<span class="itemx2-root-pager"><button class="itemx2-root-page-prev" type="button" ${uiState.rootItemPage === 0 ? 'disabled' : ''}>‹</button><b>${uiState.rootItemPage + 1} / ${pageCount}</b><button class="itemx2-root-page-next" type="button" ${uiState.rootItemPage >= pageCount - 1 ? 'disabled' : ''}>›</button></span>`
-      : '';
-  const shownEnd = Math.min(all.length, pageStart + inventoryPage.length - layout.pinned);
-  const inventoryContent = `<div class="itemx2-root-inventory"><nav class="itemx-seg itemx2-root-filters">${filters.map(([key, label]) => `<label class="itemx-seg-i itemx2-filter-chip-${key}" for="itemx2-filter-${key}">${label} <span class="itemx-seg-n">${counts[key]}</span></label>`).join('')}</nav>${sortBarHtml()}${walletBarHtml(layout.wallet, layout.mode)}<div class="itemx-body"><div class="itemx-grid">${list}</div></div><footer class="itemx-pf"><span>${all.length ? `${pageStart + 1}-${shownEnd}` : '0'} / ${all.length}${t('ui-panel.033.2')}${layout.money.length ? t('ui-panel.money-count', layout.money.length) : ''}</span>${pager}</footer></div>`;
-  const skillsContent = `<div class="itemx2-root-skills itemx2-root-tab-active"><input class="itemx2-root-control" id="itemx2-skill-none" name="itemx2-skill-detail" type="radio" checked><div class="itemx2-codex-note">${t('ui-panel.032.1')}</div>${skillList}${skillPager}</div>`;
-  const bestiaryContent = `<div class="itemx2-root-bestiary itemx2-root-tab-active"><input class="itemx2-root-control" id="itemx2-monster-none" name="itemx2-monster-detail" type="radio" checked><div class="itemx2-codex-note">${t('ui-panel.031.1')}</div>${monsterList}${monsterPager}</div>`;
   const activeContent =
-    tab === 'skills'
-      ? skillsContent
-      : tab === 'bestiary'
-        ? bestiaryContent
-        : tab === 'settings'
-          ? settings
-          : inventoryContent;
+    tab === 'settings'
+      ? settings
+      : inventory
+        ? inventory.html
+        : codexContentHtml(loaded, tab === 'skills' ? 'skill' : 'monster');
   const tabs = [
     ['inventory', t('ui-panel.030')],
     ['skills', t('ui-panel.029')],
@@ -1771,31 +1935,34 @@ export function rootInventoryParts(loaded, open = true, tab = 'inventory') {
     )
     .join('');
   const header = headerStatusHtml(loaded, counts);
-  const body = `${tab === 'settings' ? '' : searchControlsHtml()}${activeContent}`;
+  const search = tab === 'settings' ? '' : searchControlsHtml();
+  const body = `${search}${activeContent}`;
+  const live = withOpenChecked(body, loaded);
   return {
     header,
     nav: tabs,
     menu: panelActions(true, enabled),
     tab,
     body,
+    live,
     tiles,
-    shell: tiles.length ? body.replace(list, '') + walletDetails : null,
-    html: `${controls}${rootBadgeHtml(loaded)}<div class="itemx2-root-layer"><section class="itemx-panel itemx2-root-panel" aria-label="ITEMX"><input class="itemx2-root-control" id="itemx2-detail-none" name="itemx2-detail" type="radio" checked><header class="itemx-ph"><span class="itemx-ph-text"><span class="itemx-ph-eyebrow">ITEMX · ${ITEMX_VERSION_LABEL}${updateLabelHtml()}</span><span class="itemx-ph-title">${Core.esc(loaded.character.name || t('ui-panel.023'))}</span><span class="itemx-ph-sub">${header}</span></span>${panelMenuHtml(true, enabled)}</header><nav class="itemx-main-tabs">${tabs}</nav><div class="itemx2-root-tab-body">${body}</div><div class="itemx2-feedback" role="status" aria-live="polite"></div></section></div><div class="itemx2-feedback itemx2-host-feedback" role="status" aria-live="polite"></div>`
+    shell: tiles.length ? `${search}${inventory.shell}` : null,
+    html: `${controls}${rootBadgeHtml(loaded)}<div class="itemx2-root-layer"><section class="itemx-panel itemx2-root-panel" aria-label="ITEMX"><input class="itemx2-root-control" id="itemx2-detail-none" name="itemx2-detail" type="radio" checked><header class="itemx-ph"><span class="itemx-ph-text"><span class="itemx-ph-eyebrow">${updateLabelHtml()}</span><span class="itemx-ph-title">${Core.esc(loaded.character.name || t('ui-panel.023'))}</span><span class="itemx-ph-sub">${header}</span></span><nav class="itemx-main-tabs">${tabs}</nav>${panelMenuHtml(true, enabled)}</header><p class="itemx2-off-note">${t('ui-panel.off-note')}</p><div class="itemx2-root-tab-body">${live}</div><div class="itemx2-feedback" role="status" aria-live="polite"></div></section></div><div class="itemx2-feedback itemx2-host-feedback" role="status" aria-live="polite"></div>`
   };
 }
 
 export const rootInventoryHtml = (loaded, open = true, tab = 'inventory') => rootInventoryParts(loaded, open, tab).html;
 
 // Owned and equipped counts of the listed items, shown in the header.
-function listedItemCounts(loaded, tab) {
-  const listed = tab === 'settings' ? itemsOf(loaded.snapshot) : inventoryLayout(loaded).base;
+function listedItemCounts(loaded) {
+  const listed = inventoryLayout(loaded).base;
   return {
     owned: listed.filter((item) => item.possession === 'owned').length,
     equipped: listed.filter((item) => item.location === 'equipped').length
   };
 }
 
-export function headerStatusHtml(loaded, counts = listedItemCounts(loaded, uiState.activeRootTab || 'settings')) {
+export function headerStatusHtml(loaded, counts = listedItemCounts(loaded)) {
   const base = loaded.enabled === true ? t('ui-panel.026', counts.owned, counts.equipped) : t('ui-panel.025');
   const currentStatus = status();
   return currentStatus && currentStatus !== t('status.ready') ? `${base} · ${Core.esc(currentStatus)}` : base;
@@ -1906,7 +2073,7 @@ export async function updateRootRegions(regions, loaded, frame = null) {
       if (key === 'body' && previous?.body && (await patchTiles(doc, previous, regions))) continue;
       const element = await doc.querySelector(selector);
       if (!element) return false;
-      await element.setInnerHTML(regions[key]);
+      await element.setInnerHTML(key === 'body' ? regions.live : regions[key]);
       if (key === 'body') {
         replaced = true;
         forgetDetailBodies();
@@ -1914,12 +2081,7 @@ export async function updateRootRegions(regions, loaded, frame = null) {
         managerMarkup = null;
       }
     }
-    if (!replaced && loaded) {
-      if (regions.tab === 'skills') await hydrateCheckedCodexDetail('skill', loaded);
-      else if (regions.tab === 'bestiary') await hydrateCheckedCodexDetail('monster', loaded);
-      else if (regions.tab === 'inventory' && (await doc.querySelector('.x-risu-itemx2-root-detail-choice:checked')))
-        await hydrateCheckedItemDetail(loaded);
-    }
+    if (loaded && (!replaced || uiState.openEntity)) await hydrateOpenDetail(loaded, regions.tab);
     return true;
   } catch (error) {
     debugRecord('root region fallback', error?.message || String(error));
@@ -1949,6 +2111,7 @@ export const rootStateFingerprint = (loaded) =>
     loaded.effectsLevel || 'full',
     loaded.cardFx || 'prism',
     loaded.currencyDisplay || 'grid',
+    inventoryView(loaded),
     Number(loaded.cardOpenLatest),
     loaded.authorNote || '',
     JSON.stringify(EntityHistory.preferences(loaded.prefs)),
@@ -2002,6 +2165,7 @@ export function hitCandidates(tab = uiState.activeRootTab) {
   const actions = rootSettingActions();
   return [
     'itemx2-root-close',
+    'itemx2-panel-actions',
     'itemx2-search-open',
     'itemx2-search-query',
     'itemx2-search-clear',
@@ -2014,11 +2178,12 @@ export function hitCandidates(tab = uiState.activeRootTab) {
           'itemx2-root-page-prev',
           'itemx2-root-page-next',
           ...ITEM_FILTERS.map((key) => `itemx2-filter-chip-${key}`),
-          ...ITEM_SORTS.map((key) => `itemx2-sort-${key}`)
+          'itemx2-sort-next',
+          'itemx2-view-toggle'
         ]
       : []),
     ...(tab === 'skills' ? ['itemx2-skill-page-prev', 'itemx2-skill-page-next'] : []),
-    ...(tab === 'bestiary' ? ['itemx2-monster-page-prev', 'itemx2-monster-page-next'] : []),
+    ...(tab === 'bestiary' ? ['itemx2-monster-page-prev', 'itemx2-monster-page-next', 'itemx2-history-link'] : []),
     ...(tab === 'settings'
       ? [
           'itemx2-manager-fold',
@@ -2069,6 +2234,19 @@ async function navigateDrawer(options, label) {
   }
 }
 
+// Switches the inventory between grid and list, keeping the first entry of the page in view.
+async function toggleInventoryView() {
+  const loaded = await cachedOrRebuildCurrent();
+  if (!loaded) return;
+  Object.assign(loaded, await settingsFor(loaded.character));
+  const { view, start } = inventoryLayout(loaded);
+  const next = view === 'grid' ? 'list' : 'grid';
+  await changeDisplaySettings(loaded.character, { inventoryView: next });
+  loaded.inventoryView = next;
+  uiState.rootItemPage = Math.floor(start / ITEMX_ROOT_PAGE_SIZES[next]);
+  await openRootInventory({ open: true, tab: 'inventory', loaded });
+}
+
 export async function installRootClickRouter(owner) {
   if (!owner || (uiState.rootClickBindings[0]?.owner === owner && uiState.rootClickBindings.length)) return;
   await removeRootClickRouter();
@@ -2103,16 +2281,40 @@ export async function installRootClickRouter(owner) {
       return true;
     }
   };
-  const routeControls = async (event) => {
+  // Opening an entry or going back is a native radio change that has already happened when
+  // the click is routed, so the coordinates may now lie on something the change revealed.
+  // Such a click is finished here. A label also clicks its radio: the same tap arrives twice.
+  let lastSwitch = null;
+  const routeEntitySwitch = async (event, arrived) => {
+    const domain = TAB_DOMAIN[uiState.activeRootTab];
+    if (!domain || uiState.historyView.open) return false;
+    if (lastSwitch && lastSwitch.x === event.clientX && lastSwitch.y === event.clientY && arrived - lastSwitch.at < 350)
+      return true;
+    // Yield once so the label's own radio action has settled.
+    await delay(0);
+    const loaded = freshLoaded() || (await cachedOrRebuildCurrent());
+    if (!loaded || loaded.key !== activeContextKey()) return false;
+    const entity = await selectedEntity(domain, loaded);
+    const open = uiState.openEntity;
+    if (entity ? open?.id === entity.id && open.domain === domain : !open) return false;
+    lastSwitch = { x: event.clientX, y: event.clientY, at: arrived };
+    clearOpenEntity();
+    if (entity) {
+      uiState.openEntity = { domain, id: entity.id };
+      await hydrateOpenDetail(loaded, uiState.activeRootTab);
+    }
+    return true;
+  };
+  const routeControls = async (event, arrived) => {
     if (!uiState.rootOpen) return;
     hitTable = await buildHitTable(hitCandidates());
     try {
-      await routeControlsNow(event);
+      await routeControlsNow(event, arrived);
     } finally {
       hitTable = null;
     }
   };
-  const routeControlsNow = async (event) => {
+  const routeControlsNow = async (event, arrived) => {
     try {
       {
         if (await eventHitsMainClass(event, 'itemx2-root-close')) {
@@ -2124,6 +2326,8 @@ export async function installRootClickRouter(owner) {
           return;
         }
       }
+      if (!(await eventHitsMainClass(event, 'itemx2-panel-actions')) && (await routeEntitySwitch(event, arrived)))
+        return;
       if (await eventHitsMainClass(event, 'itemx2-search-clear')) {
         uiState.query = '';
         uiState.rootItemPage = 0;
@@ -2147,6 +2351,7 @@ export async function installRootClickRouter(owner) {
           tab,
           onSubmit: async (text) => {
             uiState.query = text;
+            clearOpenEntity();
             uiState.rootItemPage = 0;
             uiState.rootSkillPage = 0;
             uiState.rootMonsterPage = 0;
@@ -2154,23 +2359,6 @@ export async function installRootClickRouter(owner) {
           }
         });
         return;
-      }
-      if (uiState.activeRootTab === 'inventory' && !uiState.historyView.open) {
-        for (const key of ITEM_FILTERS) {
-          if (!(await eventHitsMainClass(event, `itemx2-filter-chip-${key}`))) continue;
-          if (uiState.itemFilter === key) return;
-          uiState.itemFilter = key;
-          uiState.rootItemPage = 0;
-          await openRootInventory({ open: true, tab: 'inventory' });
-          return;
-        }
-        for (const key of ITEM_SORTS) {
-          if (!(await eventHitsMainClass(event, `itemx2-sort-${key}`))) continue;
-          uiState.itemSort = uiState.itemSort === key ? 'default' : key;
-          uiState.rootItemPage = 0;
-          await openRootInventory({ open: true, tab: 'inventory' });
-          return;
-        }
       }
       if (uiState.activeRootTab === 'settings' && !uiState.historyView.open) {
         for (const key of SETTINGS_SECTIONS) {
@@ -2213,72 +2401,45 @@ export async function installRootClickRouter(owner) {
         }
         return;
       }
-      for (const [direction, className] of [
-        [-1, 'itemx2-root-page-prev'],
-        [1, 'itemx2-root-page-next']
-      ]) {
-        if (!(await eventHitsMainClass(event, className))) continue;
-
-        const loaded = await cachedOrRebuildCurrent();
-        if (!loaded) return;
-        const pageCount = inventoryLayout(loaded).pageCount;
-        const nextPage = Math.max(0, Math.min(pageCount - 1, uiState.rootItemPage + direction));
-        if (nextPage === uiState.rootItemPage) return;
-        uiState.rootItemPage = nextPage;
-
-        await navigateDrawer(
-          { open: true, tab: 'inventory', loaded },
-          `${t('ui-panel.018.1')} · ${t('ui-panel.018.2')}`
-        );
-        return;
+      if (TAB_DOMAIN[uiState.activeRootTab] && uiState.openEntity) {
+        const loaded = freshLoaded() || (await cachedOrRebuildCurrent());
+        if (loaded?.key === activeContextKey() && (await routeDetail(event, loaded, uiState.openEntity.domain))) return;
       }
       if (uiState.activeRootTab === 'inventory') {
-        const loaded = freshLoaded() || (await cachedOrRebuildCurrent());
-        // Measured inside the open detail: an earlier detail stays in the DOM, hidden, with its
-        // own repair button, and the first match in the document would never take the click.
-        const repairTarget = loaded && panelDocument() ? await openDeleteTarget(loaded, 'item') : null;
-        if (repairTarget && (await hitInOpenDetail(event, repairTarget, 'itemx2-repair-one'))) {
-          try {
-            const refreshed = await repairOneItem(loaded, repairTarget.entity.id);
-
-            const item = refreshed?.snapshot?.registry?.items?.[repairTarget.entity.id];
-            if (activeContextKey() === loaded.key && repairTarget.bodyClass && item) {
-              const html = itemDetailBodyHtml(item);
-              await fillDetailBody(repairTarget.bodyClass, Core.fnv1a(html), () => html);
-            }
-          } catch (error) {
-            await notifyUser(error.message || String(error), 'error');
-          }
+        for (const key of ITEM_FILTERS) {
+          if (!(await eventHitsMainClass(event, `itemx2-filter-chip-${key}`))) continue;
+          if (uiState.itemFilter === key) return;
+          uiState.itemFilter = key;
+          uiState.rootItemPage = 0;
+          await redrawTab();
           return;
         }
-        if (loaded && loaded.key === activeContextKey()) {
-          // SafeElement listeners are document-level. While this async
-          // callback awaits, the label's native radio action can already
-          // hide the clicked tile, making its rectangle zero-sized. Yield
-          // once, then use the settled :checked state as the authoritative
-          // target before retaining coordinate hit-testing as a fallback.
-          await delay(0);
-          if (await routeEntityDelete(event, loaded, 'item')) return;
-          if (await hydrateCheckedItemDetail(loaded)) return;
-          const detailItems = rootPageItems(loaded);
-          for (let index = 0; index < detailItems.length; index += 1) {
-            const tile = await queryMainClass(`itemx2-root-tile-${index}`);
-            if (!tile) continue;
-            const rect = await tile.getBoundingClientRect();
-            if (
-              rect.width <= 0 ||
-              rect.height <= 0 ||
-              event.clientX < rect.left ||
-              event.clientX > rect.right ||
-              event.clientY < rect.top ||
-              event.clientY > rect.bottom
-            )
-              continue;
-            const html = itemDetailBodyHtml(detailItems[index]);
-            await fillDetailBody(`itemx2-root-detail-body-${index}`, Core.fnv1a(html), () => html);
-            return;
-          }
+        if (await eventHitsMainClass(event, 'itemx2-sort-next')) {
+          uiState.itemSort = ITEM_SORTS[(ITEM_SORTS.indexOf(uiState.itemSort) + 1) % ITEM_SORTS.length];
+          uiState.rootItemPage = 0;
+          await redrawTab();
+          return;
         }
+        if (await eventHitsMainClass(event, 'itemx2-view-toggle')) {
+          await toggleInventoryView();
+          return;
+        }
+        for (const [direction, className] of [
+          [-1, 'itemx2-root-page-prev'],
+          [1, 'itemx2-root-page-next']
+        ]) {
+          if (!(await eventHitsMainClass(event, className))) continue;
+          const loaded = await cachedOrRebuildCurrent();
+          if (!loaded) return;
+          const { pageCount } = inventoryLayout(loaded);
+          const nextPage = Math.max(0, Math.min(pageCount - 1, uiState.rootItemPage + direction));
+          if (nextPage === uiState.rootItemPage) return;
+          clearOpenEntity();
+          uiState.rootItemPage = nextPage;
+          await navigateDrawer({ open: true, tab: 'inventory', loaded }, t('ui-panel.018.1'));
+          return;
+        }
+        return;
       }
       if (uiState.activeRootTab === 'skills' || uiState.activeRootTab === 'bestiary') {
         const domain = uiState.activeRootTab === 'skills' ? 'skill' : 'monster';
@@ -2293,15 +2454,10 @@ export async function installRootClickRouter(owner) {
           const { pageCount } = codexPage(loaded, domain);
           const nextPage = Math.max(0, Math.min(pageCount - 1, uiState[pageKey] + direction));
           if (nextPage === uiState[pageKey]) return;
+          clearOpenEntity();
           uiState[pageKey] = nextPage;
           await openRootInventory({ open: true, tab: uiState.activeRootTab, loaded });
           return;
-        }
-        const loaded = freshLoaded() || (await cachedOrRebuildCurrent());
-        if (loaded && loaded.key === activeContextKey()) {
-          await delay(0);
-          if (await routeEntityDelete(event, loaded, domain)) return;
-          if (await hydrateCheckedCodexDetail(domain, loaded)) return;
         }
         return;
       }
@@ -2400,10 +2556,10 @@ export async function installRootClickRouter(owner) {
   };
   const queued = entry(
     'ui-action',
-    async (event) => {
+    async (event, arrived) => {
       try {
         if (await routeBadge(event)) return;
-        await routeControls(event);
+        await routeControls(event, arrived);
       } catch (error) {
         fail('root click router', error);
       }
@@ -2415,12 +2571,13 @@ export async function installRootClickRouter(owner) {
   const id = await owner.addEventListener(
     'click',
     async (event) => {
+      const arrived = Date.now();
       try {
         if (await routeAuxCancel(event)) return;
       } catch (error) {
         fail('aux cancel click', error);
       }
-      return queued(event);
+      return queued(event, arrived);
     },
     true
   );
@@ -2543,6 +2700,7 @@ export async function openRootInventoryNow({ open = true, tab = 'inventory', loa
     }
     uiState.rootDrawer = root;
     uiState.rootOpen = Boolean(open);
+    if (open && !regionUpdated && uiState.openEntity) await hydrateOpenDetail(loaded, tab);
     if (regionUpdated) {
       await syncBadgeCount(loaded);
       await syncBadgeDelta({ seen: true });
@@ -2629,6 +2787,7 @@ export async function drawInventory(loaded, tab = uiState.activeRootTab) {
   ) {
     root.innerHTML = parts.html;
     forgetDetailBodies();
+    if (uiState.openEntity) await hydrateOpenDetail(loaded, tab);
     historyMarkup = managerMarkup = null;
   }
   frameDrawn = renderedRegions(frame, loaded, parts);

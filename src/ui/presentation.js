@@ -252,7 +252,7 @@ export async function displayHandler(content) {
   const rows = visibleAnchors(source, loaded);
   const latest = currentLatestKeys();
   const isLatest = (key) => !latest.size || latest.has(key);
-  const motion = (key) => (fxMotion === 'off' ? 'off' : isLatest(key) ? 'lite' : 'off');
+  const motion = (key) => (isLatest(key) ? fxMotion : 'off');
   const monsters = rows
     .map((row) => row.payload)
     .filter((payload) => payload?.event?.domain === 'monster')

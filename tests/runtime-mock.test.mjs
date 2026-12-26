@@ -152,7 +152,7 @@ test('API v3 runtime processes, commits, injects and renders one real turn', asy
   await replacers.beforeRequest([{ role: 'user', content: '커밋 전 경합을 재현한다.' }], 'main');
   const immediateDisplay = await handlers.display(cleaned);
   assert.match(immediateDisplay, /<details class="ixp /);
-  assert.match(immediateDisplay, /motion-lite/);
+  assert.doesNotMatch(immediateDisplay, /motion-off/, 'the newest card moves');
   chat.message.push({ role: 'char', data: cleaned });
   await new Promise((resolve) => setTimeout(resolve, 130));
   assert.equal(chat.scriptstate['itemx:ledger'], undefined, 'no write before the commit');
@@ -238,7 +238,7 @@ test('API v3 runtime processes, commits, injects and renders one real turn', asy
   assert.ok(mixedCleaned.indexOf('<!--ix:') < mixedCleaned.indexOf('[Status: 정상]'));
   const mixedDisplay = await handlers.display(mixedCleaned);
   assert.match(mixedDisplay, /ixp-codex ixp-skill/);
-  assert.match(mixedDisplay, /motion-lite/);
+  assert.doesNotMatch(mixedDisplay, /motion-off/);
   assert.match(mixedDisplay, /class="ixp-ev">최초 등록/);
   assert.match(mixedDisplay, /월영참/);
   assert.match(mixedDisplay, /ixp-stats/);

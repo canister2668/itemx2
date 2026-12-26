@@ -91,8 +91,11 @@ test('A1: switching between two cached bots emits a settings event while repeate
 
 test('A1: effects-off CSS stops Prism animations and body classes stay free of "itemx"', () => {
   const main = Style.mainStyleText();
-  assert.match(main, /\.x-risu-ixb-effects-off \.x-risu-ixp-spark/);
-  assert.match(main, /\.x-risu-ixb-effects-off \.x-risu-ixp-swarm/);
+  const rule = main.split('}').find((one) => /ixb-effects-off/.test(one) && /ixp-swarm/.test(one));
+  assert.ok(rule, 'the effects-off rule is gone');
+  for (const layer of ['swarm', 'sheen', 'sig', 'burst', 'cfx'])
+    assert.ok(rule.includes(`.x-risu-ixp-${layer}`), layer);
+  assert.match(rule, /display:\s*none\s*!important/);
   assert.equal(Style.BODY_CLASS.font('large').includes('itemx'), false);
   assert.match(main, new RegExp(Style.BODY_CLASS.font('large')));
 });
@@ -109,14 +112,16 @@ test('A2/A5: modalThemeCss skins all three palettes and restores scrollable ifra
   assert.notEqual(Style.modalThemeCss('frost'), Style.modalThemeCss('hanji'));
 });
 
-test('A4: mobile drawer styles target real .itemx2-pos-* classes and 380px single-column grid exists', async () => {
-  const styleJs = await readFile(new URL('../src/ui/style.js', import.meta.url), 'utf8');
-  assert.equal(styleJs.includes('itemx2-root-pos-'), false, 'dead .itemx2-root-pos-* selector must not return');
-  assert.match(styleJs, /@media\(max-width:520px\)\{[^}]*\.itemx2-root-drawer \.itemx2-root-panel/);
-  assert.match(styleJs, /\.itemx2-root-drawer\.itemx2-pos-lt \.itemx2-root-panel/);
-  const cardsCss = await readFile(new URL('../src/styles/cards.css', import.meta.url), 'utf8');
-  assert.match(cardsCss, /@media\s*\(max-width:\s*380px\)/);
-  assert.match(cardsCss, /grid-template-columns:\s*1fr/);
+test('A4: the drawer sheet targets the real position classes and has a phone layout', async () => {
+  const css = await readFile(new URL('../src/styles/drawer.css', import.meta.url), 'utf8');
+  assert.equal(css.includes('itemx2-root-pos-'), false, 'dead .itemx2-root-pos-* selector must not return');
+  for (const position of ['lt', 'lm', 'lb', 'rt', 'rm', 'rb'])
+    assert.ok(css.includes(`.itemx2-pos-${position}`), position);
+  assert.match(css, /@media \(max-width: 820px\)/);
+  assert.match(
+    css,
+    /@media \(max-width: 340px\) \{\s*\.itemx2-view-grid \.itemx-grid \{\s*grid-template-columns: repeat\(3,/
+  );
 });
 
 // ── A7: localized changes, threatDisplay, hidden internal IDs, clean header/manager ──
@@ -264,9 +269,11 @@ test('B1/B2/B3/B5: inventory filters, sorting, expanded Korean search, clickable
 
     uiState.itemFilter = 'all';
     uiState.itemSort = 'rarity';
-    assert.equal(rt.inventoryLayout(loaded).items[0].id, 'item_66', 'legendary sorts first');
+    assert.equal(rt.inventoryLayout(loaded).items[0].id, 'item_66', 'the worn item leads');
+    assert.equal(rt.inventoryLayout(loaded).items[1].id, 'item_1', 'then the bag in its own order');
     uiState.itemSort = 'recent';
-    assert.equal(rt.inventoryLayout(loaded).items[0].id, 'item_66', 'newest sorts first');
+    assert.equal(rt.inventoryLayout(loaded).items[0].id, 'item_66', 'worn items stay in front');
+    assert.equal(rt.inventoryLayout(loaded).items[1].id, 'item_65', 'newest of the bag next');
 
     // Expanded search matches Korean affinity and effect descriptions.
     uiState.itemSort = 'default';
@@ -289,17 +296,23 @@ test('B1/B2/B3/B5: inventory filters, sorting, expanded Korean search, clickable
     assert.match(invHtml, /itemx2-root-item-wallet-only/);
 
     // Non-collapsible drawer detail card + quick actions + folded qty/level/expand hints.
-    const detail = rt.itemDetailBodyHtml(reg.items.item_66);
-    assert.match(detail, /^<div class="itemx2-detail-stack"><article class="ixp [^"]*ixp-static"/);
-    assert.ok(detail.includes('itemx2-item-equip'));
-    assert.ok(detail.includes('itemx2-item-count'));
-    assert.ok(detail.includes('itemx2-item-money'));
-    assert.ok(detail.includes('itemx2-item-reroll'));
+    assert.match(
+      rt.itemDetailHtml(reg.items.item_66),
+      /^<div class="itemx2-detail-stack"><article class="ixp [^"]*ixp-static[^"]*"/
+    );
+    const bar = rt.detailBarHtml(loaded, 'item', reg.items.item_1);
+    for (const hook of ['itemx2-item-count', 'itemx2-entity-edit', 'itemx2-detail-more'])
+      assert.ok(bar.includes(hook), hook);
+    uiState.detailMode = 'more';
+    const more = rt.detailBarHtml(loaded, 'item', reg.items.item_1);
+    for (const hook of ['item-equip', 'item-money', 'item-reroll', 'entity-lock', 'entity-delete', 'detail-less'])
+      assert.ok(more.includes(`itemx2-${hook}`), hook);
+    uiState.detailMode = '';
 
     const stacked = Renderer.renderCard({ ...reg.items.item_1, count: 5 }, { fold: true });
-    assert.ok(stacked.includes('<span class="ixp-qty">×5</span>'));
+    assert.ok(stacked.includes('<b class="ixp-qty">×5</b>'));
     const foldedSkill = renderSkillCard({ id: 'sk', name: '베기', level: 4 }, { open: false });
-    assert.ok(foldedSkill.includes('<span class="ixp-qty">Lv.4</span>'));
+    assert.ok(foldedSkill.includes('<b class="ixp-qty">Lv.4</b>'));
     assert.ok(foldedSkill.includes('<span class="ixp-more">펼치기</span>'));
   } finally {
     uiState.itemFilter = prevFilter;

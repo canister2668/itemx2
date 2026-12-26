@@ -55,7 +55,7 @@ export const rt = {
   session: Session,
   uiState,
   setHost,
-  style: Style.ITEMX_STYLE + Style.rootDrawerStyle()
+  style: Style.ITEMX_STYLE
 };
 
 export {

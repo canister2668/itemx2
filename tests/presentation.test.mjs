@@ -161,7 +161,7 @@ test('review metadata lives with the event and reaches the drawer annotations', 
 });
 
 test('item detail keeps cards and annotations in one vertical flex child', async () => {
-  const css = await presentationCss();
+  const css = await readFile(new URL('../src/styles/drawer.css', import.meta.url), 'utf8');
   assert.match(
     p.itemDetailHtml(p.core.normalizeItem(item).item),
     /^<div class="itemx2-detail-stack"><article class="ixp /

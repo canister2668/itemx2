@@ -113,10 +113,10 @@ test('held money is pinned to the first cells of every page and leaves the filte
   const grid = rt.inventoryLayout(loaded);
   assert.equal(grid.items.length, 20);
   assert.equal(grid.page[0].id, 'money_gold');
-  assert.equal(grid.page[1].id, 'ore_16');
+  assert.equal(grid.page[1].id, 'ore_12');
   assert.equal(grid.wallet.length, 0);
   const walletOnly = rt.inventoryLayout({ ...loaded, currencyDisplay: 'wallet' });
-  assert.equal(walletOnly.page[0].id, 'ore_16');
+  assert.equal(walletOnly.page[0].id, 'ore_12');
   assert.equal(walletOnly.wallet[0].id, 'money_gold');
   const both = rt.inventoryLayout({ ...loaded, currencyDisplay: 'both' });
   assert.equal(both.page[0].id, 'money_gold');

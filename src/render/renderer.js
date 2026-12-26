@@ -457,23 +457,26 @@ const conditionLabels = {
   glitched: t('render.cond-glitched'),
   sealed: t('render.cond-sealed')
 };
-// Particle motion and palette per affinity.
+// Which way an affinity's sparks travel; the colour is the affinity's own.
 const prismMotion = {
-  fire: { k: 'rise', cl: ['#ffb36b', '#ff6a2b', '#ffd89a'] },
-  ice: { k: 'fall', cl: ['#e8f8ff', '#9fe0ff'], shape: 'flake' },
-  lightning: { k: 'blink', cl: ['#fff6b8', '#ffd83d'] },
-  wind: { k: 'blow', cl: ['#c9fff0', '#5fe3b8'], shape: 'streak' },
-  earth: { k: 'fall', cl: ['#e8c08a', '#9c7444'] },
-  light: { k: 'rise', cl: ['#fff6d8', '#ffe08a'] },
-  dark: { k: 'fall', cl: ['#b9a3ff', '#6a4ad8'] },
-  arcane: { k: 'rise', cl: ['#c6d2ff', '#7f9cff'] },
-  poison: { k: 'rise', cl: ['#d4ff9a', '#9be04a'], shape: 'bubble' },
-  blood: { k: 'fall', cl: ['#ff7a8c', '#c41f3c'], shape: 'drop' },
-  void: { k: 'blink', cl: ['#ff9be0', '#9c6bff'] }
+  fire: 'rise',
+  ice: 'fall',
+  lightning: 'fall',
+  wind: 'drift',
+  earth: 'rise',
+  light: 'fall',
+  dark: 'fall',
+  arcane: 'rise',
+  poison: 'rise',
+  blood: 'fall',
+  void: 'drift'
 };
+// One still-shaped layer behind the sparks, for the affinities that have a body.
+const prismSignature = { fire: 'fire', ice: 'ice', light: 'ray' };
 const RANKS = Object.keys(rarityLabels);
-const SPARKS = [0, 0, 3, 4, 6, 8, 10, 12];
-const SWARMS = [0, 0, 0, 0, 2, 3, 4, 4];
+// From epic up a card is a dark stage with effects, whatever the skin.
+const STAGE_RANK = RANKS.indexOf('epic');
+const SHEEN_RANK = RANKS.indexOf('legendary');
 // Deterministic per item, so a re-render never reshuffles the particles.
 function seeded(text) {
   let h = parseInt(Core.fnv1a(String(text || '?')), 16) >>> 0 || 1;
@@ -484,94 +487,43 @@ function seeded(text) {
     return ((x ^ (x >>> 14)) >>> 0) / 4294967296;
   };
 }
-const pick = (list, r) => list[Math.floor(r() * list.length)];
 
-function prismSparks(item, count, bokeh) {
-  const p = own(prismMotion, item.affinity);
-  if (!p || !count) return '';
-  const q = own(prismMotion, item.affinity2) || p,
-    r = seeded(`${item.id || item.name}#p`);
-  let out = '';
-  for (let i = 0; i < count; i++) {
-    const a = i % 3 === 2 ? q : p,
-      big = bokeh && i < 3,
-      z = big ? 16 + r() * 14 : (a.shape === 'flake' ? 6 : a.shape === 'bubble' ? 7 : 3) + r() * 3,
-      y = a.k === 'rise' ? 55 + r() * 40 : a.k === 'fall' ? r() * 45 : 10 + r() * 75,
-      shape = big ? ' ixp-bokeh' : a.shape ? ` ixp-k-${a.shape}` : '';
-    out += `<i class="ixp-spark${shape}" style="--x:${(4 + r() * 92).toFixed(1)}%;--y:${y.toFixed(1)}%;--z:${z.toFixed(1)}px;--c:${pick(a.cl, r)};--k:ixp-${a.k};--d:${(3.5 + r() * 4.5).toFixed(2)}s;--w:-${(r() * 8).toFixed(2)}s;--o:${(big ? 0.25 + r() * 0.2 : 0.45 + r() * 0.5).toFixed(2)};--dx:${Math.round(-24 + r() * 48)}px"></i>`;
-  }
-  return out;
-}
-
-// A swarm is one 2px dot whose box-shadow draws 12-16 particles; the whole
-// group moves with a single transform+opacity animation.
-function prismSwarms(item, count) {
-  if (!count) return '';
-  const p = own(prismMotion, item.affinity),
-    palette = p ? [...p.cl, ...(own(prismMotion, item.affinity2)?.cl || [])] : ['#fff6d8', '#ffffff'],
-    kind = p ? p.k : 'rise',
-    r = seeded(`${item.id || item.name}#s`);
-  let out = '';
-  for (let j = 0; j < count; j++) {
-    const dots = [],
-      m = 12 + Math.floor(r() * 5);
-    for (let i = 0; i < m; i++) {
-      const x = Math.round(r() * 440),
-        y = Math.round(20 + r() * 340),
-        big = r() < 0.12,
-        col = pick(palette, r);
-      dots.push(
-        big
-          ? `${x}px ${y}px ${8 + Math.round(r() * 6)}px ${3 + Math.round(r() * 3)}px color-mix(in srgb,${col} 35%,transparent)`
-          : `${x}px ${y}px ${1 + Math.round(r() * 3)}px ${(r() * 1.6).toFixed(1)}px ${col}`
-      );
-    }
-    const d = 5 + r() * 4;
-    out += `<i class="ixp-swarm" style="box-shadow:${dots.join(',')};--k:ixp-s-${kind};--d:${d.toFixed(2)}s;--w:-${((j * d) / count + r()).toFixed(2)}s;--dx:${Math.round(-30 + r() * 60)}px"></i>`;
-  }
-  return out;
-}
-
-function prismBurst(item) {
-  const p = own(prismMotion, item.affinity),
-    palette = p ? [...p.cl, '#ffffff'] : ['#ffffff', '#fff1c2'],
-    r = seeded(`${item.id || item.name}#b`),
+// A swarm is one 2px dot whose box-shadow draws the sparks; the whole group
+// moves with a single transform+opacity animation.
+const SWARM_DOTS = 38;
+function prismSwarm(item, index) {
+  const names = [item.affinity, item.affinity2].filter((one) => own(prismMotion, one)),
+    name = names[index % (names.length || 1)],
+    color = affinities[name]?.c || '#ffe9c4',
+    r = seeded(`${item.id || item.name}#${index}`),
     dots = [];
-  for (let i = 0; i < 30; i++) {
-    const angle = (i / 30) * Math.PI * 2 + r() * 0.3,
-      distance = 70 + r() * 150;
+  for (let i = 0; i < SWARM_DOTS; i++) {
+    const glow = i % 6 === 0,
+      x = Math.floor(r() * 620),
+      y = Math.floor(r() * 330);
     dots.push(
-      `${Math.round(Math.cos(angle) * distance)}px ${Math.round(Math.sin(angle) * distance * 0.8)}px ${1 + Math.round(r() * 3)}px ${(0.5 + r() * 2).toFixed(1)}px ${pick(palette, r)}`
+      glow
+        ? `${x}px ${y}px ${8 + Math.floor(r() * 9)}px 5px ${color}88`
+        : `${x}px ${y}px ${Math.floor(r() * 3)}px ${(0.3 + r() * 1.6).toFixed(1)}px ${i % 3 ? color : '#fff4d8'}`
     );
   }
-  return `<i class="ixp-burst" style="box-shadow:${dots.join(',')}"></i>`;
+  return `<i class="ixp-swarm" style="box-shadow:${dots.join(',')};--k:ixp-${own(prismMotion, name) || 'rise'};--d:${(5 + r() * 3).toFixed(1)}s;--w:-${(r() * 6).toFixed(1)}s;--dx:${Math.round(r() * 60 - 30)}px"></i>`;
 }
 
+// At most four moving layers: two swarms, a sheen from legendary up, one signature.
+// `fresh` is the one-shot burst of a first registration.
 function prismLayers(item, rank, motion) {
-  if (motion === 'off') return { hero: '', back: '', front: '', fresh: '' };
+  if (motion === 'off' || rank < STAGE_RANK) return { back: '', fresh: '' };
   const lite = motion === 'lite',
-    sig =
-      rank >= 4
-        ? `<div class="ixp-sig ixp-sig-${own(prismMotion, item.affinity) && item.affinity !== 'arcane' ? item.affinity : 'none'}"></div>`
-        : '',
-    rim = rank >= 4 ? '<div class="ixp-rim"></div>' : '',
-    edge = rank >= 4 ? '<div class="ixp-edge"></div>' : '',
-    sheen = rank >= 5 ? '<div class="ixp-sheen"></div>' : '',
-    fresh =
-      rank >= 4
-        ? `<div class="ixp-flash"></div><i class="ixp-shock"></i>${rank >= 5 ? `<i class="ixp-shock ixp-shock2"></i>${prismBurst(item)}` : ''}`
-        : '';
+    signature = [item.affinity, item.affinity2].map((one) => own(prismSignature, one)).find(Boolean);
   return {
-    hero: prismSparks(item, Math.min(SPARKS[rank], lite ? 6 : 99), rank >= 6),
-    back: `${rim}${sig}`,
-    front: `${prismSwarms(item, Math.min(SWARMS[rank], lite ? 2 : 9))}${edge}${sheen}`,
-    fresh
+    back: `${prismSwarm(item, 0)}${lite ? '' : prismSwarm(item, 1)}${rank >= SHEEN_RANK ? '<i class="ixp-sheen"></i>' : ''}${signature && !lite ? `<i class="ixp-sig ixp-sig-${signature}"></i>` : ''}`,
+    fresh: '<i class="ixp-burst"></i>'
   };
 }
+const stageRank = (rarity) => RANKS.indexOf(rarity) >= STAGE_RANK;
 
-// The prism effect layers for a card that is not an item (skills, encounters):
-// `seed` carries id/name/affinity, `rarity` one of the item grades. `fresh` is
-// the one-shot celebration; the caller keeps it only for a card that earns it.
+// The prism layers of a card that is not an item: `seed` carries id/name/affinity.
 function prismLayersFor(seed, rarity, motion) {
   return prismLayers(seed, Math.max(0, RANKS.indexOf(rarity)), motion);
 }
@@ -595,61 +547,60 @@ function classicLayer(item, theme, rarity, motion) {
   return `<div class="${classes}" style="${itemVars(item)}"><div class="itemx-fx">${currentEffects(item, motion)}<div class="affinity-fx">${affinityEffects(item.affinity, 'primary', rarity, motion)}${affinityEffects(item.affinity2, 'secondary', rarity, motion)}</div></div><div class="itemx-cond"></div>${strong ? '<div class="itemx-edge" aria-hidden="true"></div>' : ''}</div>`;
 }
 
-// B layout value rows: icon, small label, value. Values longer than a short
-// token take the whole row so prose never folds into a narrow cell. All markup
-// is div/span so the host's prose styles for dl/dd/p cannot indent or pad it.
-const WIDE_STAT = 6;
-function statRow(icon, label, value, options = {}) {
+// A labelled value. Values longer than a short token take the whole row so prose
+// never folds into a narrow cell. All markup is div/span so the host's prose styles
+// for dl/dd/p cannot indent or pad it. `meter` (0-100) draws a bar under the value.
+const WIDE_STAT = 14;
+const meterHtml = (percent, low = false) =>
+  `<span class="ixp-meter${low ? ' low' : ''}"><i style="--v:${Math.max(0, Math.min(100, Math.round(Number(percent) || 0)))}%"></i></span>`;
+function statRow(label, value, options = {}) {
   if (value == null || String(value).trim() === '') return '';
   const text = String(value).trim(),
     from = options.from == null ? '' : String(options.from).trim();
   const changed = from !== '' && from !== text;
   const wide = options.wide || [...text].length + (changed ? [...from].length + 2 : 0) > WIDE_STAT;
-  return `<div class="ixp-stat${wide ? ' ixp-wide' : ''}${changed ? ' ixp-up' : ''}"><i>${icon}</i><span><small>${esc(label)}</small><b>${changed ? `<s>${esc(from)}</s>` : ''}${esc(text)}</b></span></div>`;
+  return `<div class="ixp-stat${wide ? ' ixp-wide' : ''}${changed ? ' ixp-up' : ''}"><small>${esc(label)}</small><b>${changed ? `<s>${esc(from)}</s>` : ''}${esc(text)}</b>${options.meter == null ? '' : meterHtml(options.meter, options.low)}</div>`;
 }
 function statRows(rows) {
   const html = rows.join('');
   return html ? `<div class="ixp-stats">${html}</div>` : '';
 }
-// The gauge under the name: durability for items, mastery for skills.
-function heroGauge(label, value, percent, options = {}) {
-  const pct = Math.max(0, Math.min(100, Math.round(Number(percent) || 0)));
-  const from = options.from == null ? '' : String(options.from);
-  return `<span class="ixp-gauge${options.low ? ' low' : ''}"><span class="ixp-gl">${esc(label)}</span><b>${from && from !== String(value) ? `<s>${esc(from)}</s>` : ''}${esc(value)}${options.max == null ? '' : ` <small>/ ${esc(options.max)}</small>`}</b><span class="ixp-meter"><i style="--v:${pct}%"></i></span></span>`;
-}
 
-// "42/100" durability becomes the gauge; any other wording stays a row.
-function durabilityGauge(value) {
+// "42/100" durability as a percentage; any other wording has none.
+function durabilityPercent(value) {
   const gauge = String(value || '').match(/^\s*(\d+(?:\.\d+)?)\s*\/\s*(\d+(?:\.\d+)?)\s*$/);
-  return gauge && Number(gauge[2]) > 0 ? gauge : null;
+  return gauge && Number(gauge[2]) > 0 ? Math.min(100, (Number(gauge[1]) / Number(gauge[2])) * 100) : null;
 }
+const LOW_DURABILITY = 25;
 
-function prismGauge(item) {
-  const gauge = durabilityGauge(item.durability);
-  if (!gauge) return '';
-  const pct = (Number(gauge[1]) / Number(gauge[2])) * 100;
-  return heroGauge(t('render.073'), gauge[1], pct, { max: gauge[2], low: pct < 35 });
+// "화염 · 바람 (화염폭풍)"
+function affinityLine(item) {
+  const names = [...new Set([item.affinity, item.affinity2])].filter((one) => own(affinities, one));
+  const line = names.map((one) => affinities[one].name).join(' · ');
+  return names.length === 2 ? `${line} (${reactionFor(names[0], names[1])[0]})` : line;
 }
 
 function prismStats(item) {
-  const gauge = durabilityGauge(item.durability);
+  const percent = durabilityPercent(item.durability),
+    amount = countNumber(item.count);
   return statRows([
-    statRow('💥', t('render.050'), item.power),
-    statRow('📏', t('render.072'), item.required),
-    gauge ? '' : statRow('🛡️', t('render.073'), item.durability),
-    statRow('💰', t('render.061'), item.cost)
+    statRow(t('render.050'), item.power),
+    statRow(t('render.073'), String(item.durability ?? '').replace(/\s*\/\s*/, ' / '), {
+      meter: percent,
+      low: percent != null && percent < LOW_DURABILITY
+    }),
+    Core.isCurrency(item) || amount > 1 ? statRow(t('render.060'), countFull(amount)) : '',
+    statRow(t('render.affinity'), affinityLine(item)),
+    statRow(t('render.072'), item.required),
+    statRow(t('render.061'), item.cost)
   ]);
 }
 
-function prismTags(item) {
-  const primary = own(affinities, item.affinity);
-  if (!primary) return '';
-  const secondary = item.affinity2 !== item.affinity ? own(affinities, item.affinity2) : null;
-  let out = `<span class="ixp-tag" style="--c:${primary.c}">${primary.icon} ${esc(primary.name)}</span>`;
-  if (secondary)
-    out += `<span class="ixp-tag" style="--c:${secondary.c}">${secondary.icon} ${esc(secondary.name)}</span><span class="ixp-tag ixp-combo">✦ ${esc(reactionFor(item.affinity, item.affinity2)[0])}</span>`;
-  return `<div class="ixp-tags">${out}</div>`;
-}
+// The one figure of a tile, a folded card and a swap row.
+const powerText = (item) => {
+  const found = plain(item.power).match(/^[\d,.]+(?:\s*[-~–]\s*[\d,.]+)?(?=$|\s|\()/);
+  return found && found[0].length <= 14 ? found[0].replace(/\s+/g, '') : '';
+};
 
 // Effects and augments as the model wrote them: objects, bare strings, or junk.
 function listEntries(values) {
@@ -671,7 +622,9 @@ function prismList(item) {
       (one) => `<li class="aug"><b>${esc(one.name)}<small>${t('render.055')}</small></b>${esc(one.desc)}</li>`
     )
   ];
-  return rows.length ? `<div class="ixp-sec">${t('render.054')}</div><ul class="ixp-list">${rows.join('')}</ul>` : '';
+  return rows.length
+    ? `<div class="ixp-sec">${t('codex.effects')}</div><ul class="ixp-list">${rows.join('')}</ul>`
+    : '';
 }
 
 // The small chip beside the grade: what this record did to the item. A folded
@@ -689,29 +642,49 @@ function itemEventChip(payload) {
   return { label: t('render.changed'), tone: 'change' };
 }
 
+// The figure at the end of a card's first line: what this record moved, else the
+// balance, the stack or the power.
+function endValue(item, previous) {
+  const moved = changes(previous, item).find((row) => ['durability', 'power', 'count'].includes(row.key));
+  if (moved) {
+    const [, from, whole] = moved.before.match(/^\s*([\d.]+)\s*(\/\s*[\d.]+)\s*$/) || [];
+    const to = whole && moved.after.match(/^\s*([\d.]+)\s*(\/\s*[\d.]+)\s*$/);
+    const same = to && to[2].replace(/\s/g, '') === whole.replace(/\s/g, '');
+    const text = same ? `${from} → ${to[1]}` : `${moved.before} → ${moved.after}`;
+    if ([...text].length <= 18) return `<b class="ixp-moved">${esc(text)}</b><small>${esc(moved.label)}</small>`;
+  }
+  const amount = countNumber(item.count);
+  if (Core.isCurrency(item)) {
+    const shown = countShort(amount, 1e9),
+      exact = countFull(amount);
+    // A shortened balance keeps its exact figure as the tooltip.
+    return `<b class="ixp-bal"${shown === exact ? '' : ` title="${exact}"`}>${shown}</b>`;
+  }
+  if (amount > 1) return `<b class="ixp-qty">×${countShort(amount, 1e4)}</b>`;
+  return powerText(item) ? `<b class="ixp-pow">${esc(powerText(item))}</b><small>${t('render.050')}</small>` : '';
+}
+
 // options: motion 'full'|'lite'|'off', fx 'prism'|'classic', fold (inline: start
 // closed), previous (the item before this event, for the change note), chip
-// ({label, tone} event chip), fresh (first registration: the one-shot burst).
+// ({label, tone} event chip), fresh (first registration: the one-shot burst),
+// static (the drawer's detail: flat, never moving).
 function renderCard(item, options = {}) {
   if (!item) return '';
   const theme = own(crafts, item.theme) ? item.theme : 'arcane',
     rarity = own(rarityLabels, item.rarity) ? item.rarity : 'normal',
     condition = own(conditionLabels, item.condition) ? item.condition : '',
-    rank = RANKS.indexOf(rarity),
-    motion = options.motion || 'full',
+    isStatic = options.static === true,
+    motion = isStatic ? 'off' : options.motion || 'full',
     pack = options.fx === 'classic' ? 'classic' : 'prism';
   const layers =
     pack === 'prism'
-      ? prismLayers(item, rank, motion)
-      : { hero: '', back: classicLayer(item, theme, rarity, motion), front: '', fresh: '' };
-  // The celebration belongs to a first registration, not to every later event.
-  const fresh = options.fresh ? layers.fresh : '';
-  const isStatic = options.static === true;
+      ? prismLayers(item, RANKS.indexOf(rarity), motion)
+      : { back: classicLayer(item, theme, rarity, motion), fresh: '' };
   const classes = [
     'ixp',
     `ixp-${pack}`,
     `ixp-r-${rarity}`,
-    `ixp-t-${theme}`,
+    !isStatic && stageRank(rarity) ? 'ixp-hi' : '',
     condition ? `ixp-c-${condition}` : '',
     options.fresh ? 'ixp-fresh' : '',
     isStatic ? 'ixp-static' : '',
@@ -722,60 +695,52 @@ function renderCard(item, options = {}) {
     .join(' ');
   const primary = own(affinities, item.affinity),
     secondary = own(affinities, item.affinity2) || primary,
-    vars = `--p:${primary ? primary.c : 'var(--a)'};--s:${secondary ? secondary.c : 'var(--a)'}`;
-  const currency = Core.isCurrency(item),
-    amount = countNumber(item.count),
-    possession = own(possessionLabels, item.possession) || plain(item.possession) || t('ui-panel.049'),
+    vars = primary ? `--p:${primary.c};--s:${secondary.c}` : '--p:var(--c);--s:var(--c)';
+  const possession = own(possessionLabels, item.possession) || plain(item.possession) || t('ui-panel.049'),
     location = own(locationLabels, item.location) || plain(item.location) || t('render.044'),
-    state = condition ? `<span class="ixp-state">${conditionLabels[condition]}</span>` : '',
-    shown = countShort(amount),
-    // A shortened count keeps its exact figure as the tooltip.
-    badge = (text) =>
-      `<b class="ixp-x"${shown === countFull(amount) ? '' : ` title="${countFull(amount)}"`}>${text}</b>`,
-    count = currency ? badge(shown) : amount > 1 ? badge(`×${shown}`) : '';
+    place =
+      item.possession === 'removed'
+        ? removedLine(item, options.removedAs)
+        : item.possession === 'owned'
+          ? location
+          : `${possession} · ${location}`,
+    state = condition ? `<span class="ixp-state">${conditionLabels[condition]}</span>` : '';
   const chip =
     options.chip && options.chip.label
-      ? `<span class="ixp-ev ixp-ev-in${['gain', 'change', 'loss', 'seen'].includes(options.chip.tone) ? ` ixp-ev-${options.chip.tone}` : ''}">${esc(options.chip.label)}</span>`
+      ? `<span class="ixp-ev${['gain', 'change', 'loss', 'seen'].includes(options.chip.tone) ? ` ixp-ev-${options.chip.tone}` : ''}">${esc(options.chip.label)}</span>`
       : '';
-  // A folded card hides the icon badge, so balance or non-currency stack count repeats beside the grade.
-  const balance = currency ? `<span class="ixp-bal">${countShort(amount, 1e9)}</span>` : '';
-  const foldedQty = !currency && amount > 1 ? `<span class="ixp-qty">×${countShort(amount, 1e4)}</span>` : '';
+  const value = isStatic ? '' : endValue(item, options.previous);
+  const end = isStatic ? '' : `<span class="ixp-end">${value}${chip}</span>${moreHtml()}`;
   // The acquisition burst lives in the summary so a folded card still plays it.
   const heroTag = isStatic ? 'div' : 'summary';
-  const more = isStatic ? '' : `<span class="ixp-more">${t('render.expand')}</span>`;
-  const hero = `<${heroTag} class="ixp-hero">${fresh}${layers.hero}<div class="ixp-icon"><span>${esc(Core.resolveItemEmoji(item))}</span>${count}</div><div class="ixp-title"><span class="ixp-rank">${esc(item.displayRarity || rarityLabels[rarity])}</span>${chip}${balance}${foldedQty}<span class="ixp-name">${esc(item.name || '???')}</span><span class="ixp-sub"><span>${esc(item.itemType || t('render.item-type-other'))}</span><span>${esc(item.possession === 'removed' ? removedLine(item, options.removedAs) : `${possession} · ${location}`)}</span>${state}</span>${prismGauge(item)}</div>${more}</${heroTag}>`;
-  // A shortened balance keeps its exact figure in the body.
-  const exact =
-    currency && shown !== countFull(amount)
-      ? statRows([statRow('🪙', t('render.060'), countFull(amount), { wide: true })])
-      : '';
-  const body = `<div class="ixp-body">${prismTags(item)}${exact}${prismStats(item)}${prismList(item)}${options.previous ? changesHtml(options.previous, item) : ''}${item.trivia ? `<p class="ixp-lore">${esc(item.trivia)}</p>` : ''}</div>`;
-  if (isStatic)
-    return `<article class="${classes}" style="${vars}" data-itemx-id="${esc(item.id)}">${hero}${layers.back}${body}${layers.front}</article>`;
-  return `<details class="${classes}" style="${vars}" data-itemx-id="${esc(item.id)}"${options.fold ? '' : ' open'}>${hero}${layers.back}${body}${layers.front}</details>`;
+  const hero = `<${heroTag} class="ixp-hero">${options.fresh ? layers.fresh : ''}<span class="ixp-icon">${esc(Core.resolveItemEmoji(item))}</span><span class="ixp-title"><span class="ixp-rank">${esc(item.displayRarity || rarityLabels[rarity])}</span><span class="ixp-name">${esc(item.name || '???')}</span><span class="ixp-sub"><span>${esc(item.itemType || t('render.item-type-other'))}</span><span>${esc(place)}</span>${state}</span></span>${end}</${heroTag}>`;
+  const body = `<div class="ixp-body">${prismStats(item)}${prismList(item)}${options.previous ? changesHtml(options.previous, item) : ''}${item.trivia ? `<p class="ixp-lore">${esc(item.trivia)}</p>` : ''}</div>`;
+  const tag = isStatic ? 'article' : 'details';
+  return `<${tag} class="${classes}" style="${vars}" data-itemx-id="${esc(item.id)}"${isStatic || options.fold ? '' : ' open'}>${hero}${layers.back}${body}</${tag}>`;
 }
+const moreHtml = () => `<span class="ixp-more">${t('render.expand')}</span>`;
 
-// The drawer tile. The outer element must stay one <button ...>...</button>:
+// The drawer tile: one markup for the grid cell, the list row and the swap row, laid
+// out by the wrapper's class. The outer element must stay one <button ...>...</button>:
 // the drawer rewrites exactly that pair into a <span> inside its own label.
 function renderTile(item) {
   const rarity = own(rarityLabels, item.rarity) ? item.rarity : 'normal',
-    icons = [...new Set([own(affinities, item.affinity)?.icon, own(affinities, item.affinity2)?.icon])].filter(Boolean),
     currency = Core.isCurrency(item),
     amount = countNumber(item.count),
-    equipped = item.location === 'equipped';
-  const classes = [
-    'itemx-tile',
-    `rarity-${rarity}`,
-    equipped ? 'itemx-tile-on' : '',
-    icons.length ? `itemx-tile-aff-${icons.length}` : ''
-  ]
-    .filter(Boolean)
-    .join(' ');
-  const mark = equipped
-    ? `<span class="itemx-tile-eqp" title="${esc(locationLabels.equipped)}" aria-label="${esc(locationLabels.equipped)}">E</span>`
-    : '';
-  const quantity = !currency && amount > 1 ? `<span class="itemx-tile-qty">×${countShort(amount, 1e4)}</span>` : '';
-  return `<button class="${classes}" style="${itemVars(item)}" data-item-id="${esc(item.id)}"><span class="itemx-tile-bar"></span>${icons.length ? `<span class="itemx-tile-aff">${icons.join('')}</span>` : ''}<span class="itemx-tile-em">${esc(Core.resolveItemEmoji(item))}${mark}${quantity}</span><span class="itemx-tile-nm">${esc(item.name || '???')}</span><span class="itemx-tile-meta"><span class="itemx-tile-rk">${esc(item.displayRarity || rarityLabels[rarity])}</span><span class="itemx-tile-lc">${esc(currency ? countShort(amount, 1e9) : item.itemType || t('render.item-type-other'))}</span></span></button>`;
+    stack = !currency && amount > 1 ? `×${countShort(amount, 1e4)}` : '',
+    power = currency ? '' : powerText(item),
+    value = currency ? countShort(amount, 1e9) : power || stack,
+    percent = durabilityPercent(item.durability);
+  const quantity = stack ? `<span class="itemx-tile-qty">${stack}</span>` : '';
+  const bar =
+    percent == null
+      ? ''
+      : `<span class="itemx-tile-bar${percent < LOW_DURABILITY ? ' itemx-tile-low' : ''}"><i style="--v:${Math.round(percent)}%"></i></span>`;
+  const lock =
+    Array.isArray(item.locked) && item.locked.length
+      ? `<span class="itemx-tile-lock">${t('render.locked')}</span>`
+      : '';
+  return `<button class="itemx-tile rarity-${rarity}${power ? ' itemx-tile-power' : ''}" type="button"><span class="itemx-tile-em">${esc(Core.resolveItemEmoji(item))}${quantity}</span>${bar}<span class="itemx-tile-nm">${esc(item.name || '???')}</span><span class="itemx-tile-meta"><span class="itemx-tile-rk">${esc(item.displayRarity || rarityLabels[rarity])}</span> <span class="itemx-tile-lc">${esc(item.itemType || t('render.item-type-other'))}</span>${lock}</span>${value ? `<span class="itemx-tile-val">${esc(value)}</span>` : ''}</button>`;
 }
 
 function renderMarkerPayload(payload, options = {}) {
@@ -807,7 +772,9 @@ export {
   prismLayersFor,
   statRow,
   statRows,
-  heroGauge,
+  stageRank,
+  powerText,
+  moreHtml,
   renderTile,
   renderMarkerPayload,
   changes,

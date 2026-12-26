@@ -37,27 +37,6 @@ export function skillRankTier(rank, rarityMode = 'world') {
   return rarityMode === 'itemx' ? 'normal' : 'magic';
 }
 
-export function skillFxClasses(skill, rarityMode = 'world') {
-  const type = ['active', 'passive', 'sealed'].includes(themeText(skill.type)) ? themeText(skill.type) : 'active';
-  const status = ['learned', 'equipped', 'sealed', 'lost'].includes(themeText(skill.status))
-    ? themeText(skill.status)
-    : 'learned';
-  const tier = skillRankTier(skill.rank, rarityMode);
-  return `itemx2-skill-theme-${skillTheme(skill)} itemx2-skill-rank-${tier} rarity-${tier} itemx2-skill-type-${type} itemx2-skill-status-${status}`;
-}
-
-export function encounterTheme(monster) {
-  const value = themeText(monster.kind);
-  if (/용|dragon|drake|wyrm/.test(value)) return 'dragon';
-  if (/언데드|망령|유령|좀비|undead|ghost|specter|zombie/.test(value)) return 'undead';
-  if (/골렘|기계|인형|구조체|construct|golem|machine|automaton/.test(value)) return 'construct';
-  if (/수생|어류|해양|aquatic|fish|marine|serpent/.test(value)) return 'aquatic';
-  if (/곤충|벌레|insect|bug|arachnid|spider/.test(value)) return 'insect';
-  if (/야수|짐승|동물|beast|animal|wolf|tiger/.test(value)) return 'beast';
-  if (/인간|인물|사람|전사|기사|마법사|human|humanoid|person|warrior|knight|mage/.test(value)) return 'humanoid';
-  return 'unknown';
-}
-
 export function encounterThreatLevel(value) {
   const text = themeText(value);
   if (/최상|극위험|재앙|catastrophic|extreme|sss|\bss\b/.test(text)) return 3;
@@ -65,20 +44,6 @@ export function encounterThreatLevel(value) {
   if (/중간|중위험|medium|moderate/.test(text)) return 1;
   return 0;
 }
-
-export function encounterFxClasses(monster) {
-  const relation = themeText(monster.relation),
-    status = themeText(monster.status);
-  const warning = monster.active || /hostile|적대|enemy|전투/.test(relation) ? 'itemx2-encounter-warning' : '';
-  const sparring = /대련|spar|rival|friendly/.test(relation) ? 'itemx2-encounter-sparring' : '';
-  const ended = /ended|defeated|escaped|dead|lost|종료|격퇴|패배|도주|사망|소실/.test(status)
-    ? 'itemx2-encounter-ended'
-    : '';
-  return `itemx2-encounter-theme-${encounterTheme(monster)} itemx2-threat-${encounterThreatLevel(monster.threat)} ${warning} ${sparring} ${ended}`.trim();
-}
-
-export const codexListFx = (domain, classes) =>
-  `<span class="itemx2-codex-fx itemx2-codex-list-fx itemx2-${domain}-list-fx ${classes}" aria-hidden="true"></span>`;
 
 export function codexInlineEventSignificant(payload) {
   const event = payload?.event;
@@ -151,15 +116,6 @@ export function threatDisplay(threat) {
 
 const ENDED = new Set(['ended', 'escaped', 'defeated', 'dead']);
 export const encounterEnded = (monster) => ENDED.has(themeText(monster?.status));
-const RELATION_TONE = {
-  hostile: '#ff5f6d',
-  sparring: '#5fa8ff',
-  neutral: '#9aa1b2',
-  allied: '#5ee3a1',
-  unknown: '#c08bff'
-};
-const ENDED_TONE = '#8a90a0';
-
 const SKILL_ACTIONS = {
   learn: () => t('presentation.047'),
   equip: () => t('presentation.046'),
@@ -197,7 +153,7 @@ function eventState(event, entity, domain) {
 
 const knownNumber = (value) => (value != null && Number.isFinite(Number(value)) ? Number(value) : null);
 const motionClass = (motion) => (motion === 'off' ? 'motion-off' : motion === 'lite' ? 'motion-lite' : '');
-const NO_LAYERS = { hero: '', back: '', front: '', fresh: '' };
+const NO_LAYERS = { back: '', fresh: '' };
 
 // Skill effects are "name" or "name::description" strings.
 function effectList(values, heading) {
@@ -210,42 +166,22 @@ function effectList(values, heading) {
     });
   return rows.length ? `<div class="ixp-sec">${Core.esc(heading)}</div><ul class="ixp-list">${rows.join('')}</ul>` : '';
 }
-const tag = (color, text) => `<span class="ixp-tag" style="--c:${color}">${Core.esc(text)}</span>`;
-const tags = (list) => (list.length ? `<div class="ixp-tags">${list.join('')}</div>` : '');
-
-function frame({
-  classes,
-  vars,
-  open,
-  staticCard = false,
-  icon,
-  rank,
-  foldMeta = '',
-  name,
-  sub,
-  under = '',
-  chip,
-  layers,
-  body
-}) {
+// The frame shared with the item card: icon, name, one figure, then the body.
+function frame({ classes, vars, open, staticCard = false, icon, rank, name, sub, value = '', chip, layers, body }) {
   const tagName = staticCard ? 'article' : 'details';
   const heroTag = staticCard ? 'div' : 'summary';
-  const expand = staticCard ? '' : `<span class="ixp-more">${t('render.expand')}</span>`;
-  const end = chip || expand ? `<span class="ixp-hero-end">${chip}${expand}</span>` : '';
-  return `<${tagName} class="${classes.filter(Boolean).join(' ')}" style="${vars}"${!staticCard && open ? ' open' : ''}><${heroTag} class="ixp-hero">${layers.fresh}${layers.hero}<div class="ixp-icon${icon.portrait ? ' ixp-portrait' : ''}">${icon.html}${icon.badge || ''}</div><div class="ixp-title"><span class="ixp-rank">${Core.esc(rank)}</span>${foldMeta}<span class="ixp-name">${Core.esc(name)}</span><span class="ixp-sub">${sub
+  const end = staticCard ? '' : `<span class="ixp-end">${value}${chip}</span>${Renderer.moreHtml()}`;
+  return `<${tagName} class="${classes.filter(Boolean).join(' ')}" style="${vars}"${!staticCard && open ? ' open' : ''}><${heroTag} class="ixp-hero">${layers.fresh}<span class="ixp-icon${icon.portrait ? ' ixp-portrait' : ''}">${icon.html}</span><span class="ixp-title"><span class="ixp-rank">${Core.esc(rank)}</span><span class="ixp-name">${Core.esc(name)}</span><span class="ixp-sub">${sub
     .filter(Boolean)
     .map((one) => `<span>${Core.esc(one)}</span>`)
-    .join(
-      ''
-    )}</span>${under}</div>${end}</${heroTag}>${layers.back}<div class="ixp-body">${body}</div>${layers.front}</${tagName}>`;
+    .join('')}</span></span>${end}</${heroTag}>${layers.back}<div class="ixp-body">${body}</div></${tagName}>`;
 }
 
 // options: motion, open, state (event chip), previous, inline, full (drawer
 // extras), rarityMode, fresh (just learned: the one-shot burst).
 export function renderSkillCard(skill, options = {}) {
   if (!skill) return '';
-  const motion = options.motion || 'full',
-    previous = options.previous || {},
+  const previous = options.previous || {},
     tier = skillRankTier(skill.rank, options.rarityMode || 'world'),
     named = Renderer.own(Renderer.affinities, themeText(skill.affinity)),
     affinity = named ? themeText(skill.affinity) : skillTheme(skill),
@@ -254,23 +190,30 @@ export function renderSkillCard(skill, options = {}) {
   const mastery = knownNumber(skill.mastery),
     priorMastery = knownNumber(previous.mastery),
     level = knownNumber(skill.level),
-    priorLevel = knownNumber(previous.level);
-  const prism =
-    motion === 'off' || dim
-      ? NO_LAYERS
-      : Renderer.prismLayersFor({ id: skill.id, name: skill.name, affinity }, tier, motion);
-  const layers = options.fresh ? prism : { ...prism, fresh: '' };
-  const element = named || (affinity !== 'arcane' && Renderer.affinities[affinity]);
+    priorLevel = knownNumber(previous.level),
+    levelText = (value) => `Lv.${Renderer.countShort(value)}`,
+    risen = level != null && priorLevel != null && priorLevel !== level,
+    motion = options.static ? 'off' : options.motion || 'full',
+    stage = !options.static && !dim && Renderer.stageRank(tier);
+  const layers = dim ? NO_LAYERS : Renderer.prismLayersFor({ id: skill.id, name: skill.name, affinity }, tier, motion);
   const body = [
-    tags(
-      [
-        element ? tag(element.c, `${element.icon} ${element.name}`) : '',
-        skill.target ? tag(tone, t('codex.target-of', skill.target)) : ''
-      ].filter(Boolean)
-    ),
     Renderer.statRows([
-      Renderer.statRow('💧', t('presentation.033'), skill.cost, { from: previous.cost }),
-      Renderer.statRow('⏳', t('presentation.031'), skill.cooldown, { from: previous.cooldown })
+      level == null
+        ? ''
+        : Renderer.statRow(t('codex.level'), levelText(level), { from: risen ? levelText(priorLevel) : null }),
+      mastery == null
+        ? ''
+        : Renderer.statRow(t('presentation.035'), `${mastery}%`, {
+            from: priorMastery == null ? null : `${priorMastery}%`,
+            meter: mastery
+          }),
+      Renderer.statRow(t('presentation.033'), skill.cost, { from: previous.cost }),
+      Renderer.statRow(t('presentation.031'), skill.cooldown, { from: previous.cooldown }),
+      Renderer.statRow(t('codex.target'), skill.target),
+      Renderer.statRow(
+        t('render.affinity'),
+        named ? named.name : skill.affinity || (affinity !== 'arcane' ? Renderer.affinities[affinity].name : '')
+      )
     ]),
     effectList(skill.effects, t('codex.effects')),
     skill.description ? `<p class="ixp-lore">${Core.esc(skill.description)}</p>` : '',
@@ -282,6 +225,7 @@ export function renderSkillCard(skill, options = {}) {
       'ixp',
       'ixp-prism',
       `ixp-r-${tier}`,
+      stage ? 'ixp-hi' : '',
       'ixp-codex',
       'ixp-skill',
       dim ? 'ixp-ended' : '',
@@ -290,28 +234,19 @@ export function renderSkillCard(skill, options = {}) {
       motionClass(motion),
       options.inline ? 'itemx-inline-card' : ''
     ],
-    vars: `--p:${dim ? ENDED_TONE : tone};--s:${dim ? ENDED_TONE : tone}`,
+    vars: `--p:${tone};--s:${tone}`,
     open: options.open !== false,
     staticCard: options.static === true,
-    icon: {
-      html: `<span>${Core.esc(skillEmoji(skill))}</span>`,
-      badge:
-        level == null
-          ? ''
-          : `<b class="ixp-x ixp-lv${priorLevel != null && priorLevel !== level ? ' ixp-up' : ''}" title="${t('codex.level')}">${priorLevel != null && priorLevel !== level ? `Lv.${Renderer.countShort(priorLevel)}→${Renderer.countShort(level)}` : `Lv.${Renderer.countShort(level)}`}</b>`
-    },
+    icon: { html: Core.esc(skillEmoji(skill)) },
     rank: skill.rank || Renderer.rarityLabels[tier],
-    foldMeta: level == null ? '' : `<span class="ixp-qty">Lv.${Renderer.countShort(level)}</span>`,
+    value:
+      level == null
+        ? ''
+        : `<b class="ixp-qty">${risen ? `Lv.${Renderer.countShort(priorLevel)} → ${Renderer.countShort(level)}` : levelText(level)}</b>`,
     name: skill.name || skill.id,
     sub: [skill.school, `${skillTypeLabel(skill.type)} · ${skillStatusLabel(skill.status)}`],
-    under:
-      mastery == null
-        ? ''
-        : Renderer.heroGauge(t('presentation.035'), `${mastery}%`, mastery, {
-            from: priorMastery == null ? null : `${priorMastery}%`
-          }),
     chip: options.state ? `<span class="ixp-ev">${Core.esc(options.state)}</span>` : '',
-    layers,
+    layers: options.fresh ? layers : { ...layers, fresh: '' },
     body
   });
 }
@@ -339,39 +274,26 @@ function encounterTrack(monster, past = false) {
 // past (a step already superseded by the next card: no live pulse, no layers).
 export function renderEncounterCard(monster, options = {}) {
   if (!monster) return '';
+  // Encounters are plain rows: who, how dangerous, how it stands. Nothing moves but the
+  // live mark, and an ended card keeps the reader's motion class: `motion-off` would
+  // also hide the one-shot "resolved" sweep.
   const ended = encounterEnded(monster),
     past = options.past === true && !ended,
-    relation = themeText(monster.relation),
-    motion = options.motion || 'full',
-    tier = ['normal', 'rare', 'epic', 'legendary'][encounterThreatLevel(monster.threat)] || 'normal',
-    tone = ended ? ENDED_TONE : Renderer.own(RELATION_TONE, relation) || RELATION_TONE.unknown,
+    motion = options.static ? 'off' : options.motion || 'full',
     live = !ended && !past && (monster.active || themeText(monster.status) === 'active');
-  // An ended or past card has no effect layers, but keeps the reader's motion
-  // class: `motion-off` would also hide the one-shot "resolved" sweep.
-  // The celebration layers are never armed for an encounter, so they are left out.
-  const layers =
-    motion === 'off' || ended || past
-      ? NO_LAYERS
-      : {
-          ...Renderer.prismLayersFor(
-            { id: monster.id, name: monster.name, affinity: relation === 'hostile' ? 'blood' : '' },
-            tier,
-            motion
-          ),
-          fresh: ''
-        };
   const aliases = Array.isArray(monster.aliases) ? monster.aliases.filter(Boolean) : [];
   const list = (values) => (Array.isArray(values) ? values.filter(Boolean) : []);
   // resultOnly: the card right after a meeting card already lists the rest.
   const detail = !options.resultOnly;
   const body = [
+    encounterTrack(monster, past),
     monster.outcome
       ? `<p class="ixp-note ixp-outcome"><b>${t('presentation.006')}</b>${Core.esc(monster.outcome)}</p>`
       : '',
     detail
       ? Renderer.statRows([
-          Renderer.statRow('🎯', t('codex.weak'), list(monster.weaknesses).join(' · '), { wide: true }),
-          Renderer.statRow('🛡️', t('codex.resist'), list(monster.resistances).join(' · '), { wide: true })
+          Renderer.statRow(t('codex.weak'), list(monster.weaknesses).join(' · ')),
+          Renderer.statRow(t('codex.resist'), list(monster.resistances).join(' · '))
         ])
       : '',
     detail ? effectList(list(monster.moves).slice(0, options.full ? 12 : 3), t('codex.moves')) : '',
@@ -386,7 +308,7 @@ export function renderEncounterCard(monster, options = {}) {
     classes: [
       'ixp',
       'ixp-prism',
-      `ixp-r-${ended ? 'normal' : tier}`,
+      'ixp-r-normal',
       'ixp-codex',
       'ixp-encounter',
       ended ? 'ixp-ended' : '',
@@ -395,22 +317,21 @@ export function renderEncounterCard(monster, options = {}) {
       motionClass(motion),
       options.inline ? 'itemx-inline-card' : ''
     ],
-    vars: `--p:${tone};--s:${tone}`,
+    vars: '--p:var(--c);--s:var(--c)',
     open: options.open !== false,
     staticCard: options.static === true,
     icon: options.portrait
       ? { portrait: true, html: `<img src="${Core.esc(options.portrait)}" alt="">` }
-      : { html: `<span>${Core.esc(encounterEmoji(monster))}</span>` },
+      : { html: Core.esc(encounterEmoji(monster)) },
     rank: threatDisplay(monster.threat),
     name: monster.name || monster.id,
-    under: encounterTrack(monster, past),
     sub: [
       monster.kind,
-      relationLabel(relation),
+      relationLabel(monster.relation),
       options.full && aliases.length ? aliases.join(' · ') : aliases.slice(0, 1).join('')
     ],
     chip,
-    layers,
+    layers: NO_LAYERS,
     body
   });
 }

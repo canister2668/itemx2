@@ -29,6 +29,7 @@ import {
   CURRENCY_DISPLAY_MODES,
   DOMAIN_KEYS,
   FX_MODES,
+  INVENTORY_VIEWS,
   SKIN_MODES,
   badgePositionSetting,
   cachedSettings,
@@ -65,7 +66,6 @@ import {
   updateRootLoading
 } from './panel.js';
 import { effectsSkin } from './presentation.js';
-import { CARD_FX_THUMBS } from './card-thumbs.js';
 import { BADGE_POSITIONS, SKIN_LABELS, installMainStyle, mainDoc, modalThemeCss } from './style.js';
 import { uiState } from './view-state.js';
 
@@ -157,6 +157,7 @@ export const FX_LABELS = {
   off: t('ui-settings.147')
 };
 export const CARD_FX_LABELS = { prism: t('ui-settings.card-fx-prism'), classic: t('ui-settings.card-fx-classic') };
+export const VIEW_LABELS = { grid: t('ui-settings.view-grid'), list: t('ui-settings.view-list') };
 export const MONEY_LABELS = {
   grid: t('ui-settings.money-grid'),
   both: t('ui-settings.money-both'),
@@ -363,16 +364,6 @@ export const setSegment = (skin, group, entries, current) =>
     )
     .join('')}</div>`;
 
-// Segment buttons that show a picture of each choice; the router hooks are the
-// segment's, so selection and repaint reuse the segment path.
-export const setThumbs = (skin, group, entries, current) =>
-  `<div class="itemx2-seg itemx2-thumbs">${entries
-    .map(
-      ([value, label, image]) =>
-        `<button class="itemx2-seg-btn itemx2-thumb${skin.segHook(group, value)}${current === value ? ' itemx2-seg-on' : ''}" type="button"${skin.segData(group, value)}><img src="${image}" alt="" loading="lazy" decoding="async"><span>${label}</span></button>`
-    )
-    .join('')}</div>`;
-
 // The cards whose controls swap for a yes / no row. Each renders on its own so
 // arming or disarming patches that one card in place (the tab keeps its scroll).
 export function confirmCards(skin, parts) {
@@ -487,19 +478,22 @@ export function settingsPanelHtml(loaded, skin, parts) {
         SKIN_MODES.map((mode) => [mode, SKIN_LABELS[mode]]),
         loaded.skin || 'dark'
       )
-    )}${setCard(t('ui-settings.099'), t('ui-settings.098'))}<div class="itemx2-font-grid">${parts.fontChoices}</div>${setCard(
+    )}${setCard(
+      t('ui-settings.099'),
+      t('ui-settings.098'),
+      `<div class="itemx2-font-grid">${parts.fontChoices}</div>`
+    )}${setCard(
+      t('ui-settings.view-title'),
+      t('ui-settings.view-note'),
+      setSegment(skin, 'view', Object.entries(VIEW_LABELS), loaded.inventoryView || 'grid')
+    )}${setCard(
       t('ui-settings.fx-title'),
       t('ui-settings.fx-note'),
       setSegment(skin, 'fx', Object.entries(FX_LABELS), loaded.effectsLevel)
     )}${setCard(
       t('ui-settings.card-fx-title'),
       t('ui-settings.card-fx-note'),
-      setThumbs(
-        skin,
-        'cardfx',
-        CARD_FX_MODES.map((mode) => [mode, CARD_FX_LABELS[mode], CARD_FX_THUMBS[mode]]),
-        loaded.cardFx || 'prism'
-      )
+      setSegment(skin, 'cardfx', Object.entries(CARD_FX_LABELS), loaded.cardFx || 'prism')
     )}${setCard(
       t('ui-settings.card-open-title'),
       t('ui-settings.card-open-note'),
@@ -508,7 +502,11 @@ export function settingsPanelHtml(loaded, skin, parts) {
       t('ui-settings.money-title'),
       t('ui-settings.money-note'),
       setSegment(skin, 'money', Object.entries(MONEY_LABELS), loaded.currencyDisplay || 'grid')
-    )}${setCard(t('ui-settings.101'), t('ui-settings.100'))}<div class="itemx2-position-grid">${parts.positionChoices}</div>`,
+    )}${setCard(
+      t('ui-settings.101'),
+      t('ui-settings.100'),
+      `<div class="itemx2-position-grid">${parts.positionChoices}</div>`
+    )}`,
     data: `${parts.manager}${backupSettingsHtml()}${confirmCard(cards, 'itemx2-setting-storage-cleanup')}${setCard(t('ui-settings.auto-prune-title'), t('ui-settings.auto-prune-note'), setSwitch(skin, 'auto-prune', loaded.autoPruneEnabled))}<div class="itemx2-danger-zone"><h4>${t('ui-settings.074.5')}</h4>${confirmCard(cards, 'itemx2-setting-cleanup')}</div>`,
     advanced: `${setCard(
       t('ui-settings.088'),
@@ -568,7 +566,7 @@ export function settingsFontChoices(loaded, skin) {
   ]
     .map(
       ([value, label]) =>
-        `<button class="itemx2-font-choice itemx2-setting-font-${value} ${loaded.fontScale === value ? 'itemx2-font-on' : ''}" type="button"${skin.choiceData('font', value)}><em>${t('ui-settings.062.1')}</em><span>${label}</span></button>`
+        `<button class="itemx2-font-choice itemx2-setting-font-${value} ${loaded.fontScale === value ? 'itemx2-font-on' : ''}" type="button"${skin.choiceData('font', value)}>${label}</button>`
     )
     .join('');
 }
@@ -810,6 +808,15 @@ export function rootSettingActions() {
           await changeDisplaySettings(loaded.character, { currencyDisplay: value });
           loaded.currencyDisplay = value;
           setStatus(t('ui-settings.money-status', MONEY_LABELS[value]));
+        }
+      ],
+      [
+        'view',
+        INVENTORY_VIEWS,
+        async (loaded, value) => {
+          await changeDisplaySettings(loaded.character, { inventoryView: value });
+          loaded.inventoryView = value;
+          setStatus(t('ui-settings.view-status', VIEW_LABELS[value]));
         }
       ],
       [

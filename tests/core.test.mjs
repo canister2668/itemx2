@@ -261,7 +261,6 @@ test('renderer escapes model content and uses one shared card renderer', () => {
   assert.equal(html.includes('<img src=x'), false);
   assert.equal(html.includes('<script>'), false);
   assert.match(html, /&lt;img/);
-  assert.match(html, /ixp-t-oriental/);
   assert.match(renderer.renderMarkerPayload({ v: 2, view: item }, { motion: 'off' }), /<details class="ixp /);
 });
 
@@ -371,7 +370,7 @@ test('money is one stack whose balance survives spending to zero and can be sync
   const synced = core.extractResponse('[itemx: id=gold | action=set | count=1520 | reason=잔액 확인]', earned.registry);
   assert.equal(synced.registry.items.gold.count, 1520);
   assert.equal(core.extractResponse('[itemx: id=gold | action=set | reason=x]', synced.registry).errors.length, 1);
-  assert.match(renderer.renderCard(synced.registry.items.gold), /ixp-x">1,520</);
+  assert.match(renderer.renderCard(synced.registry.items.gold), /<b class="ixp-bal"[^>]*>1,520</);
 });
 
 test('balance set is refused for ordinary items and spending them out still removes them', () => {

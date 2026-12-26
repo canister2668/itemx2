@@ -1,0 +1,77 @@
+/* Design tokens. One neutral set per skin: surfaces, lines and ink. The only hues are the
+ * grade colours and the warning red, so a colour on screen always means one of those two. */
+.itemx2-root-drawer,
+.ixp,
+.ixs,
+.itemx-event-chip {
+  --ix-bg: #17181a;
+  --ix-s1: #1f2023;
+  --ix-s2: #2a2c30;
+  --ix-line: #34363b;
+  --ix-ink: #f1f0ec;
+  --ix-ink2: #b9b8b2;
+  --ix-ink3: #96958f;
+  --ix-on: #17181a;
+  --ix-bad: #ff8f85;
+  --ix-normal: #a9aaa8;
+  --ix-magic: #79b0ff;
+  --ix-rare: #4fd0b8;
+  --ix-unique: #b79cff;
+  --ix-epic: #f08be0;
+  --ix-legendary: #ffb04a;
+  --ix-mythical: #ff7d76;
+  --ix-empyrean: #f5e08a;
+}
+.itemx2-skin-frost.itemx2-root-drawer,
+.itemx2-skin-frost :is(.itemx2-root-drawer, .ixp, .ixs, .itemx-event-chip) {
+  --ix-bg: #fafbfc;
+  --ix-s1: #f0f2f5;
+  --ix-s2: #e2e6eb;
+  --ix-line: #d3d8df;
+  --ix-ink: #191c21;
+  --ix-ink2: #474d57;
+  --ix-ink3: #5d646f;
+  --ix-on: #ffffff;
+  --ix-bad: #b3261e;
+  --ix-normal: #5d6269;
+  --ix-magic: #1f62c4;
+  --ix-rare: #0b7465;
+  --ix-unique: #6a45c9;
+  --ix-epic: #a92a97;
+  --ix-legendary: #955200;
+  --ix-mythical: #bd2a22;
+  --ix-empyrean: #7a6100;
+}
+.itemx2-skin-hanji.itemx2-root-drawer,
+.itemx2-skin-hanji :is(.itemx2-root-drawer, .ixp, .ixs, .itemx-event-chip) {
+  --ix-bg: #f7f1e3;
+  --ix-s1: #eee6d3;
+  --ix-s2: #e2d8c0;
+  --ix-line: #d0c4a8;
+  --ix-ink: #2a241a;
+  --ix-ink2: #514735;
+  --ix-ink3: #665b46;
+  --ix-on: #f7f1e3;
+  --ix-bad: #a3261d;
+  --ix-normal: #625a4c;
+  --ix-magic: #27559f;
+  --ix-rare: #0f6456;
+  --ix-unique: #6340b0;
+  --ix-epic: #94257f;
+  --ix-legendary: #854800;
+  --ix-mythical: #a8241c;
+  --ix-empyrean: #6c5500;
+}
+.itemx2-root-drawer,
+.ixp,
+.ixs {
+  --ix-t1: calc(17px * var(--itemx-ui-scale, 1));
+  --ix-t2: calc(14px * var(--itemx-ui-scale, 1));
+  --ix-t3: calc(12px * var(--itemx-ui-scale, 1));
+}
+.itemx2-font-medium {
+  --itemx-ui-scale: 1.12;
+}
+.itemx2-font-large {
+  --itemx-ui-scale: 1.25;
+}

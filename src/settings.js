@@ -14,13 +14,22 @@ export const RARITY_MODES = ['world', 'itemx'];
 export const FONT_SCALES = ['small', 'medium', 'large'];
 export const CARD_FX_MODES = ['prism', 'classic'];
 export const CURRENCY_DISPLAY_MODES = ['grid', 'both', 'wallet'];
+export const INVENTORY_VIEWS = ['grid', 'list'];
 export const PROTOCOL_POSITIONS = ['tail', 'head'];
 // The reader's own guidance for ITEMX records (like an author's note): plain text,
 // trimmed and capped so a pasted wall of text cannot swell every request.
 export const AUTHOR_NOTE_MAX = 1500;
 const TEXT = Object.freeze({ text: AUTHOR_NOTE_MAX });
 export const DOMAIN_KEYS = { items: 'itemsEnabled', skills: 'skillsEnabled', encounters: 'encountersEnabled' };
-export const DISPLAY_KEYS = ['skin', 'fontScale', 'effectsLevel', 'cardFx', 'cardOpenLatest', 'currencyDisplay'];
+export const DISPLAY_KEYS = [
+  'skin',
+  'fontScale',
+  'effectsLevel',
+  'cardFx',
+  'cardOpenLatest',
+  'currencyDisplay',
+  'inventoryView'
+];
 
 export const schema = Object.freeze({
   enabled: true,
@@ -40,6 +49,7 @@ export const schema = Object.freeze({
   cardFx: CARD_FX_MODES,
   cardOpenLatest: true,
   currencyDisplay: CURRENCY_DISPLAY_MODES,
+  inventoryView: INVENTORY_VIEWS,
   protocolPosition: PROTOCOL_POSITIONS,
   authorNote: TEXT
 });

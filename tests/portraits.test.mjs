@@ -60,7 +60,7 @@ test('list, detail and inline portraits share one image read', async () => {
   assert.match(await rt.displayHandler(marker(entity)), /ixp-icon ixp-portrait"><img src="data:image\/avif;base64,/);
   assert.equal(reads.length, 1, 'list, detail and inline share the asset cache');
   const unknown = monster({ id: 'brigands', name: '이름 없는 도적들', portrait: 'NONE' });
-  assert.match(await rt.displayHandler(marker(unknown)), /ixp-icon"><span>🪓/);
+  assert.match(await rt.displayHandler(marker(unknown)), /ixp-icon">🪓/);
 });
 
 test('cold concurrent display of pending cards makes no host calls', async () => {
@@ -106,7 +106,7 @@ test('large originals never enter inline HTML or the inline-only original cache'
   assert.equal(rt.portraitCacheStats().images, before, 'inline preparation must not retain original images');
   const html = await rt.displayHandler(marker(monster()));
   assert.equal(html.includes(full), false);
-  assert.match(html, /ixp-icon"><span>🪓/, 'no thumbnail API: fall back instead of embedding the original');
+  assert.match(html, /ixp-icon">🪓/, 'no thumbnail API: fall back instead of embedding the original');
   const details = await rt.loadCodexPortraits(who, { message: [] }, snapshot, { moduleAssetsEnabled: false });
   assert.equal(details.mayuri, full, 'detail keeps its original portrait');
 });
