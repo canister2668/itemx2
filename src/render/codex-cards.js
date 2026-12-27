@@ -154,6 +154,15 @@ function eventState(event, entity, domain) {
 const knownNumber = (value) => (value != null && Number.isFinite(Number(value)) ? Number(value) : null);
 const motionClass = (motion) => (motion === 'off' ? 'motion-off' : motion === 'lite' ? 'motion-lite' : '');
 const NO_LAYERS = { back: '', fresh: '' };
+// Grade a living opponent's card is drawn at, by encounterThreatLevel.
+const THREAT_TIERS = ['normal', 'normal', 'epic', 'legendary'];
+const RELATION_TONE = {
+  hostile: '#ff7884',
+  sparring: '#7ab8ff',
+  neutral: '#b9bfcc',
+  allied: '#5ee3a1',
+  unknown: '#cda3ff'
+};
 
 // Skill effects are "name" or "name::description" strings.
 function effectList(values, heading) {
@@ -193,9 +202,11 @@ export function renderSkillCard(skill, options = {}) {
     priorLevel = knownNumber(previous.level),
     levelText = (value) => `Lv.${Renderer.countShort(value)}`,
     risen = level != null && priorLevel != null && priorLevel !== level,
-    motion = options.static ? 'off' : options.motion || 'full',
-    stage = !options.static && !dim && Renderer.stageRank(tier);
-  const layers = dim ? NO_LAYERS : Renderer.prismLayersFor({ id: skill.id, name: skill.name, affinity }, tier, motion);
+    motion = options.motion || 'full',
+    stage = !dim && Renderer.stageRank(tier, options.static);
+  const layers = dim
+    ? NO_LAYERS
+    : Renderer.prismLayersFor({ id: skill.id, name: skill.name, affinity }, tier, motion, options.static);
   const body = [
     Renderer.statRows([
       level == null
@@ -246,7 +257,7 @@ export function renderSkillCard(skill, options = {}) {
     name: skill.name || skill.id,
     sub: [skill.school, `${skillTypeLabel(skill.type)} · ${skillStatusLabel(skill.status)}`],
     chip: options.state ? `<span class="ixp-ev">${Core.esc(options.state)}</span>` : '',
-    layers: options.fresh ? layers : { ...layers, fresh: '' },
+    layers: options.fresh || options.static ? layers : { ...layers, fresh: '' },
     body
   });
 }
@@ -274,13 +285,25 @@ function encounterTrack(monster, past = false) {
 // past (a step already superseded by the next card: no live pulse, no layers).
 export function renderEncounterCard(monster, options = {}) {
   if (!monster) return '';
-  // Encounters are plain rows: who, how dangerous, how it stands. Nothing moves but the
-  // live mark, and an ended card keeps the reader's motion class: `motion-off` would
-  // also hide the one-shot "resolved" sweep.
+  // A dangerous opponent still standing gets the dark stage; every other meeting is a plain
+  // row. An ended card keeps the reader's motion class: `motion-off` would also hide the
+  // one-shot "resolved" sweep.
   const ended = encounterEnded(monster),
     past = options.past === true && !ended,
-    motion = options.static ? 'off' : options.motion || 'full',
-    live = !ended && !past && (monster.active || themeText(monster.status) === 'active');
+    motion = options.motion || 'full',
+    live = !ended && !past && (monster.active || themeText(monster.status) === 'active'),
+    relation = themeText(monster.relation),
+    tier = ended || past ? 'normal' : THREAT_TIERS[encounterThreatLevel(monster.threat)],
+    stage = Renderer.stageRank(tier),
+    tone = stage ? Renderer.own(RELATION_TONE, relation) || RELATION_TONE.unknown : 'var(--c)';
+  const layers = stage
+    ? Renderer.prismLayersFor(
+        { id: monster.id, name: monster.name, affinity: relation === 'hostile' ? 'blood' : '' },
+        tier,
+        motion,
+        options.static
+      )
+    : NO_LAYERS;
   const aliases = Array.isArray(monster.aliases) ? monster.aliases.filter(Boolean) : [];
   const list = (values) => (Array.isArray(values) ? values.filter(Boolean) : []);
   // resultOnly: the card right after a meeting card already lists the rest.
@@ -308,7 +331,8 @@ export function renderEncounterCard(monster, options = {}) {
     classes: [
       'ixp',
       'ixp-prism',
-      'ixp-r-normal',
+      `ixp-r-${tier}`,
+      stage ? 'ixp-hi' : '',
       'ixp-codex',
       'ixp-encounter',
       ended ? 'ixp-ended' : '',
@@ -317,7 +341,7 @@ export function renderEncounterCard(monster, options = {}) {
       motionClass(motion),
       options.inline ? 'itemx-inline-card' : ''
     ],
-    vars: '--p:var(--c);--s:var(--c)',
+    vars: `${stage ? `--c:${tone};` : ''}--p:${tone};--s:${tone}`,
     open: options.open !== false,
     staticCard: options.static === true,
     icon: options.portrait
@@ -331,7 +355,7 @@ export function renderEncounterCard(monster, options = {}) {
       options.full && aliases.length ? aliases.join(' · ') : aliases.slice(0, 1).join('')
     ],
     chip,
-    layers: NO_LAYERS,
+    layers,
     body
   });
 }

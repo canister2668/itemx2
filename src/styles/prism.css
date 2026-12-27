@@ -394,6 +394,8 @@ details.ixp-hi:not([open]) {
   --ix-ink2: #d6d1cd;
   --ix-ink3: #b9b4b0;
   --ix-bad: #ff8f85;
+  --ix-rare: #4fd0b8;
+  --ix-unique: #b79cff;
   --ix-epic: #f79be9;
   --ix-legendary: #ffbd5e;
   --ix-mythical: #ff8d86;

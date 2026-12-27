@@ -284,7 +284,10 @@ test('the tile keeps the outer button pair the drawer rewrites', () => {
 
 test('the tile carries quantity, grade, one figure and nothing twice', () => {
   const worn = renderer.renderTile(item({ location: 'equipped', count: 12, power: '7600-9400', durability: '20/100' }));
-  assert.match(worn, /<span class="itemx-tile-em">[^<]+<span class="itemx-tile-qty">×12<\/span><\/span>/);
+  assert.match(
+    worn,
+    /<span class="itemx-tile-em">[^<]+<span class="itemx-tile-aff" aria-hidden="true">🔥<\/span><span class="itemx-tile-qty">×12<\/span><\/span>/
+  );
   assert.match(worn, /itemx-tile-bar itemx-tile-low"><i style="--v:20%">/);
   assert.match(worn, /itemx-tile-val">7600-9400</);
   assert.doesNotMatch(

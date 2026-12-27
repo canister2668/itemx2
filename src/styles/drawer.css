@@ -734,6 +734,14 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.itemx-tile-aff {
+  position: absolute;
+  top: -7px;
+  right: -7px;
+  font-size: 14px;
+  line-height: 1;
+  white-space: nowrap;
+}
 .itemx-tile-lock {
   color: var(--ix-ink2);
 }
@@ -1213,7 +1221,7 @@
   text-align: right;
 }
 
-/* ── the card inside the detail pane: no frame, no effects ── */
+/* ── the card inside the detail pane: a plain record has no frame, a stage fills the pane ── */
 .itemx2-detail-stack .ixp-static {
   max-width: none;
   margin: 0;
@@ -1238,6 +1246,41 @@
 }
 .itemx2-detail-stack .ixp-static .ixp-body {
   padding: 0;
+}
+.itemx2-detail-stack:has(> .ixp-hi) {
+  padding: 12px;
+}
+.itemx2-detail-stack .ixp-static.ixp-hi {
+  flex: 1 0 auto;
+  overflow: hidden;
+  border: 1px solid var(--c);
+  border-radius: 8px;
+  box-shadow: 0 0 28px -8px var(--c);
+  contain: layout paint;
+}
+.itemx2-detail-stack .ixp-static.ixp-hi .ixp-hero {
+  padding: 20px 18px 18px;
+}
+.itemx2-detail-stack .ixp-static.ixp-hi .ixp-icon {
+  width: 84px;
+  height: 84px;
+  font-size: 44px;
+}
+.itemx2-detail-stack .ixp-static.ixp-hi .ixp-body {
+  padding: 0 18px 18px;
+}
+/* The classic layer is drawn for a card of its own height. */
+.itemx2-detail-stack .ixp-static.ixp-classic {
+  flex: none;
+}
+/* The stage is taller than one swarm, so every other one covers the lower half. */
+.itemx2-detail-stack .ixp-static .ixp-swarm:nth-of-type(even) {
+  top: 46%;
+}
+/* The pane is hidden until its entry is chosen, so this plays once per opening. */
+.itemx2-detail-stack .ixp-static.ixp-hi:not(.motion-off) .ixp-burst {
+  display: block;
+  animation: ixp-burst 0.9s ease-out 1;
 }
 .itemx2-change-note,
 .itemx2-review-note {
